@@ -108,6 +108,7 @@ export function ClassStudentsPage() {
             "S.No.",
             "Student Name",
             "Admission Number",
+            "Admission Date",
             "Status",
             "Net Fee",
             "Paid",
@@ -121,6 +122,7 @@ export function ClassStudentsPage() {
         filteredEnrollments.forEach((e, idx) => {
             const studentName = `${e.studentId?.firstName || ''} ${e.studentId?.lastName || ''}`.trim();
             const admissionNo = e.studentId?.admissionNumber || '—';
+            const admissionDate = e.createdAt ? new Date(e.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
             const status = e.studentId?.status || '—';
             const netFee = e.netFee;
             const paid = e.netFee - (e.outstandingBalance ?? 0);
@@ -151,6 +153,7 @@ export function ClassStudentsPage() {
                 idx + 1,
                 studentName,
                 admissionNo,
+                admissionDate,
                 status,
                 { v: netFee, t: "n", z: '"₹"#,##0' },
                 { v: paid, t: "n", z: '"₹"#,##0' },
@@ -165,6 +168,7 @@ export function ClassStudentsPage() {
         data.push([]);
         data.push([
             "TOTALS",
+            "",
             "",
             "",
             "",
@@ -185,6 +189,7 @@ export function ClassStudentsPage() {
             { wch: 8 },  // S.No
             { wch: 28 }, // Student Name
             { wch: 18 }, // Admission Number
+            { wch: 16 }, // Admission Date
             { wch: 12 }, // Status
             { wch: 14 }, // Net Fee
             { wch: 14 }, // Paid
@@ -196,8 +201,8 @@ export function ClassStudentsPage() {
 
         // Merge title rows
         worksheet["!merges"] = [
-            { s: { r: 0, c: 0 }, e: { r: 0, c: 9 } },
-            { s: { r: 1, c: 0 }, e: { r: 1, c: 9 } }
+            { s: { r: 0, c: 0 }, e: { r: 0, c: 10 } },
+            { s: { r: 1, c: 0 }, e: { r: 1, c: 10 } }
         ];
 
         const className = tmpl ? `${tmpl.grade}${tmpl.stream ? `_${tmpl.stream}` : ''}` : 'Class';
@@ -322,6 +327,7 @@ export function ClassStudentsPage() {
                             <tr>
                                 <th>Student</th>
                                 <th>Admission No.</th>
+                                <th>Admission Date</th>
                                 <th>Status</th>
                                 <th style={{ textAlign: 'right' }}>Total Fee</th>
                                 <th style={{ textAlign: 'right' }}>Paid</th>
@@ -334,13 +340,13 @@ export function ClassStudentsPage() {
                         <tbody>
                             {eLoading || cLoading ? (
                                 Array.from({ length: 5 }).map((_, i) => (
-                                    <tr key={i}>{Array.from({ length: 9 }).map((_, j) => (
+                                    <tr key={i}>{Array.from({ length: 10 }).map((_, j) => (
                                         <td key={j}><div className="skeleton" style={{ height: 16, width: '80%' }} /></td>
                                     ))}</tr>
                                 ))
                             ) : filteredEnrollments.length === 0 ? (
                                 <tr>
-                                    <td colSpan={9} style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
+                                    <td colSpan={10} style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
                                         No students found matching your criteria.
                                     </td>
                                 </tr>
@@ -366,6 +372,9 @@ export function ClassStudentsPage() {
                                             </td>
                                             <td style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
                                                 {e.studentId?.admissionNumber}
+                                            </td>
+                                            <td style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
+                                                {e.createdAt ? new Date(e.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
                                             </td>
                                             <td>
                                                 <span style={{
