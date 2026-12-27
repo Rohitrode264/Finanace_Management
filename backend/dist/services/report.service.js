@@ -37,6 +37,7 @@ exports.reportService = exports.ReportService = void 0;
 const ledger_repository_1 = require("../repositories/ledger.repository");
 const receipt_repository_1 = require("../repositories/receipt.repository");
 const audit_service_1 = require("./audit.service");
+const programAccounts_service_1 = require("./programAccounts.service");
 const ledgerRepo = new ledger_repository_1.LedgerRepository();
 const receiptRepo = new receipt_repository_1.ReceiptRepository();
 class ReportService {
@@ -125,22 +126,20 @@ class ReportService {
             };
         }));
         const activeStudents = studentActivity.filter(s => s !== null);
-        // Overall Finances (Summary of ongoing enrollments)
-        const ongoingEnrollments = await Enrollment.find({ status: 'ONGOING' });
-        const totalNetFee = ongoingEnrollments.reduce((sum, e) => sum + e.netFee, 0);
-        const ongoingIds = ongoingEnrollments.map((e) => e._id);
-        const totalPaidRes = await LedgerEntry.aggregate([
-            {
-                $match: {
-                    enrollmentId: { $in: ongoingIds },
-                    type: 'CREDIT',
-                    referenceType: 'PAYMENT',
-                },
-            },
-            { $group: { _id: null, total: { $sum: '$amount' } } },
-        ]);
-        const totalPaid = totalPaidRes[0]?.total || 0;
-        const totalLeft = Math.max(0, totalNetFee - totalPaid);
+        // Overall Finances (Only ongoing programs still included in active accounts)
+        const { AcademicClass } = await Promise.resolve().then(() => __importStar(require('../models/AcademicClass.model')));
+        const activeClasses = await AcademicClass.find({ isActive: true });
+        const { summaryByClassId } = await (0, programAccounts_service_1.summarizeClassesAccounts)(activeClasses);
+        let totalPaid = 0;
+        let totalLeft = 0;
+        for (const summary of summaryByClassId.values()) {
+            if (!summary.includedInAccounts)
+                continue;
+            totalPaid += summary.totalCollected;
+            totalLeft += summary.totalOutstanding;
+        }
+        totalPaid = Math.round(totalPaid * 100) / 100;
+        totalLeft = Math.round(totalLeft * 100) / 100;
         const ncpShare = netReceipts * 0.35;
         return {
             date: endDate ? `${from.toISOString().split('T')[0]} to ${to.toISOString().split('T')[0]}` : (from.toISOString().split('T')[0] ?? date.toDateString()),
@@ -263,83 +262,151 @@ class ReportService {
             classService.countTotal(),
             enrollmentService.countTotal(),
         ]);
+        // Strip cumulative overallFinances from unrestricted dashboard overview endpoint
+        const { overallFinances: _omittedOverallFinances, ...dailyForDashboard } = dailyReport;
+        void _omittedOverallFinances;
         return {
-            daily: dailyReport,
+            daily: dailyForDashboard,
             stats: {
                 totalStudents: students,
                 totalClasses: classes,
                 totalEnrollments: enrollments,
-            }
+            },
         };
     }
     /**
-     * Eagle-Eye: full session overview grouped by class.
+     * Eagle-Eye: institutional accounts overview grouped by class.
+     * Excludes expired programs once cleared or closed with assigned settlement reasons.
      */
     async getEagleEye() {
-        const { Enrollment } = await Promise.resolve().then(() => __importStar(require('../models/Enrollment.model')));
-        const { LedgerEntry } = await Promise.resolve().then(() => __importStar(require('../models/LedgerEntry.model')));
-        const enrollments = await Enrollment.find({ status: 'ONGOING' })
-            .populate({ path: 'studentId' })
-            .populate({ path: 'academicClassId', populate: { path: 'templateId' } })
-            .lean();
-        const enrollmentIds = enrollments.map((e) => e._id);
-        const paymentAgg = await LedgerEntry.aggregate([
-            { $match: { enrollmentId: { $in: enrollmentIds }, type: 'CREDIT', referenceType: 'PAYMENT' } },
-            { $group: { _id: '$enrollmentId', total: { $sum: '$amount' } } }
-        ]);
-        const paidMap = new Map();
-        paymentAgg.forEach((row) => paidMap.set(row._id.toString(), row.total));
-        const classMap = new Map();
+        const { AcademicClass } = await Promise.resolve().then(() => __importStar(require('../models/AcademicClass.model')));
+        const activeClasses = await AcademicClass.find({ isActive: true })
+            .populate('templateId', 'grade stream board')
+            .sort({ academicYear: -1, createdAt: -1 });
+        const { summaryByClassId, financialsByClassId } = await (0, programAccounts_service_1.summarizeClassesAccounts)(activeClasses);
+        const byClass = [];
+        const closedExpiredPrograms = [];
         const allRows = [];
-        for (const enrollment of enrollments) {
-            const student = enrollment.studentId;
-            if (!student)
+        let expiredPendingClearanceCount = 0;
+        for (const acClass of activeClasses) {
+            const classId = acClass._id.toString();
+            const summary = summaryByClassId.get(classId);
+            if (!summary)
                 continue;
-            const acClass = enrollment.academicClassId;
-            const template = acClass?.templateId;
-            const academicYear = acClass?.academicYear || 'Unknown Year';
-            const baseClassName = template
-                ? `${template.grade}${template.stream ? ` (${template.stream})` : ''}${template.board ? ` — ${template.board}` : ''}`
-                : (acClass?.section || 'Unknown Class');
-            const className = `${baseClassName} (Sec: ${acClass?.section || '-'})`;
-            const paid = paidMap.get(enrollment._id.toString()) ?? 0;
-            const outstanding = Math.max(0, enrollment.netFee - paid);
-            // Exclude students who are done paying whole fees from total, collected, and concession counts
-            if (outstanding <= 0)
+            const className = (0, programAccounts_service_1.formatClassDisplayName)(acClass);
+            const academicYear = acClass.academicYear || 'Unknown Year';
+            if (!summary.includedInAccounts) {
+                closedExpiredPrograms.push({
+                    classId,
+                    className,
+                    academicYear,
+                    expiresAt: summary.expiresAt,
+                    status: summary.status,
+                    totalStudents: summary.totalStudents,
+                    paidStudents: summary.paidStudents,
+                    settledUnpaidStudents: summary.settledUnpaidStudents,
+                    closedAt: summary.closedAt,
+                    closureNote: summary.closureNote,
+                    historicalCollected: summary.totalCollected,
+                    historicalUnpaid: summary.totalOutstanding,
+                });
                 continue;
-            const row = {
-                name: `${student.firstName} ${student.lastName}`,
-                admissionNumber: student.admissionNumber,
-                netFee: enrollment.netFee,
-                paid,
-                outstanding,
-            };
-            allRows.push({ ...row, className, academicYear });
-            // Unique key for the map so same class names in different years don't merge
-            const groupKey = `${academicYear}|${className}`;
-            if (!classMap.has(groupKey)) {
-                classMap.set(groupKey, { className, academicYear, enrolled: 0, totalFees: 0, collected: 0, outstanding: 0, students: [] });
             }
-            const group = classMap.get(groupKey);
-            group.enrolled++;
-            group.totalFees += enrollment.netFee;
-            group.collected += paid;
-            group.outstanding += outstanding;
-            group.students.push(row);
+            if (summary.status === 'EXPIRED_PENDING_CLEARANCE') {
+                expiredPendingClearanceCount += 1;
+            }
+            const items = financialsByClassId.get(classId) ?? [];
+            const pendingStudents = [];
+            let groupEnrolled = 0;
+            let groupTotalFees = 0;
+            let groupCollected = 0;
+            let groupOutstanding = 0;
+            for (const item of items) {
+                if (item.outstanding <= 0)
+                    continue;
+                const student = item.enrollment.studentId;
+                if (!student)
+                    continue;
+                const row = {
+                    enrollmentId: item.enrollment._id.toString(),
+                    name: `${student.firstName} ${student.lastName}`.trim(),
+                    admissionNumber: student.admissionNumber,
+                    netFee: item.enrollment.netFee,
+                    paid: item.paid,
+                    outstanding: item.outstanding,
+                    settlementReason: item.accountSettlement?.reason ?? null,
+                };
+                pendingStudents.push(row);
+                allRows.push({ ...row, className, academicYear });
+                groupEnrolled += 1;
+                groupTotalFees += item.enrollment.netFee;
+                groupCollected += item.paid;
+                groupOutstanding += item.outstanding;
+            }
+            // Include classes that still have pending balances OR expired classes awaiting clearance
+            if (pendingStudents.length === 0 && summary.status !== 'EXPIRED_PENDING_CLEARANCE') {
+                continue;
+            }
+            pendingStudents.sort((a, b) => b.outstanding - a.outstanding);
+            byClass.push({
+                classId,
+                className,
+                academicYear,
+                expiresAt: summary.expiresAt,
+                accountStatus: summary.status,
+                totalClassStudents: summary.totalStudents,
+                clearedStudentsCount: summary.paidStudents,
+                pendingStudentsCount: summary.unpaidStudents,
+                unsettledStudentsCount: summary.unsettledStudents,
+                settledUnpaidStudentsCount: summary.settledUnpaidStudents,
+                classTotalNetFee: summary.totalNetFee,
+                classTotalCollected: summary.totalCollected,
+                inclusionReason: summary.inclusionReason,
+                enrolled: groupEnrolled,
+                totalFees: Math.round(groupTotalFees * 100) / 100,
+                collected: Math.round(groupCollected * 100) / 100,
+                outstanding: Math.round(groupOutstanding * 100) / 100,
+                students: pendingStudents,
+            });
         }
-        for (const group of classMap.values()) {
-            group.students.sort((a, b) => b.outstanding - a.outstanding);
-        }
-        const byClass = Array.from(classMap.values()).sort((a, b) => a.className.localeCompare(b.className));
+        byClass.sort((a, b) => {
+            // Surface expired programs needing clearance first for visibility
+            if (a.accountStatus === 'EXPIRED_PENDING_CLEARANCE' && b.accountStatus !== 'EXPIRED_PENDING_CLEARANCE') {
+                return -1;
+            }
+            if (b.accountStatus === 'EXPIRED_PENDING_CLEARANCE' && a.accountStatus !== 'EXPIRED_PENDING_CLEARANCE') {
+                return 1;
+            }
+            return a.className.localeCompare(b.className);
+        });
         const institution = byClass.reduce((acc, g) => ({
             totalEnrolled: acc.totalEnrolled + g.enrolled,
-            totalFees: acc.totalFees + g.totalFees,
-            totalCollected: acc.totalCollected + g.collected,
-            totalOutstanding: acc.totalOutstanding + g.outstanding,
-        }), { totalEnrolled: 0, totalFees: 0, totalCollected: 0, totalOutstanding: 0 });
-        const atRisk = [...allRows].filter(s => s.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding).slice(0, 10);
-        const availableAcademicYears = [...new Set(byClass.map(g => g.academicYear))].sort().reverse();
-        return { generatedAt: new Date().toISOString(), availableAcademicYears, institution, byClass, atRisk };
+            totalFees: Math.round((acc.totalFees + g.totalFees) * 100) / 100,
+            totalCollected: Math.round((acc.totalCollected + g.collected) * 100) / 100,
+            totalOutstanding: Math.round((acc.totalOutstanding + g.outstanding) * 100) / 100,
+            expiredPendingClearanceCount,
+            closedExpiredClassesCount: closedExpiredPrograms.length,
+        }), {
+            totalEnrolled: 0,
+            totalFees: 0,
+            totalCollected: 0,
+            totalOutstanding: 0,
+            expiredPendingClearanceCount,
+            closedExpiredClassesCount: closedExpiredPrograms.length,
+        });
+        const atRisk = [...allRows]
+            .filter((s) => s.outstanding > 0)
+            .sort((a, b) => b.outstanding - a.outstanding)
+            .slice(0, 10);
+        const availableAcademicYears = [...new Set(byClass.map((g) => g.academicYear))].sort().reverse();
+        return {
+            generatedAt: new Date().toISOString(),
+            availableAcademicYears,
+            institution,
+            byClass,
+            closedExpiredPrograms,
+            atRisk,
+        };
     }
     async getTransactions(filters) {
         const { LedgerEntry } = await Promise.resolve().then(() => __importStar(require('../models/LedgerEntry.model')));

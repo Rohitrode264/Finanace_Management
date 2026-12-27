@@ -35,6 +35,12 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Enrollment = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
+const AccountSettlementSchema = new mongoose_1.Schema({
+    reason: { type: String, required: true, trim: true, maxlength: 500 },
+    unpaidAmountAtSettlement: { type: Number, required: true, min: 0 },
+    settledAt: { type: Date, required: true },
+    settledBy: { type: mongoose_1.Schema.Types.ObjectId, ref: 'User', required: true },
+}, { _id: false });
 const EnrollmentSchema = new mongoose_1.Schema({
     studentId: {
         type: mongoose_1.Schema.Types.ObjectId,
@@ -80,6 +86,10 @@ const EnrollmentSchema = new mongoose_1.Schema({
         enum: ['ONGOING', 'COMPLETED', 'CANCELLED'],
         default: 'ONGOING',
         index: true,
+    },
+    accountSettlement: {
+        type: AccountSettlementSchema,
+        default: null,
     },
     createdBy: {
         type: mongoose_1.Schema.Types.ObjectId,

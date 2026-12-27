@@ -2,6 +2,7 @@ import { EnrollmentRepository } from '../repositories/enrollment.repository';
 import { AcademicClass } from '../models/AcademicClass.model';
 import { Student } from '../models/Student.model';
 import { auditService } from './audit.service';
+import { formatShortDateLabel, isProgramExpired } from './programAccounts.service';
 import { Types } from 'mongoose';
 import { Enrollment, IEnrollment } from '../models/Enrollment.model';
 import { LedgerService } from './ledger.service';
@@ -27,6 +28,11 @@ export class EnrollmentService {
         const academicClass = await AcademicClass.findById(params.academicClassId);
         if (!academicClass) throw new Error('AcademicClass not found');
         if (!academicClass.isActive) throw new Error('Cannot enroll in an inactive class');
+        if (isProgramExpired(academicClass.expiresAt)) {
+            throw new Error(
+                `Cannot enroll: this program expired on ${formatShortDateLabel(academicClass.expiresAt!)}. Extend its expiration date first.`
+            );
+        }
 
         // Check for duplicate enrollment
         const existing = await enrollmentRepo.findByStudentAndYear(
@@ -149,6 +155,11 @@ export class EnrollmentService {
         const targetClass = await AcademicClass.findById(params.targetClassId);
         if (!targetClass) throw new Error('Target class not found');
         if (!targetClass.isActive) throw new Error('Target class is not active');
+        if (isProgramExpired(targetClass.expiresAt)) {
+            throw new Error(
+                `Cannot transfer into an expired program (ended on ${formatShortDateLabel(targetClass.expiresAt!)}).`
+            );
+        }
 
         // ── Check student not already in target class ────────────────────────
         const existing = await Enrollment.findOne({

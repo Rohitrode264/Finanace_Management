@@ -9,9 +9,13 @@ router.use(auth_middleware_1.authMiddleware);
 router.get('/templates', (0, permission_middleware_1.permissionMiddleware)('VIEW_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.listTemplates(req, res));
 router.get('/sessions', (0, permission_middleware_1.permissionMiddleware)('VIEW_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.listSessions(req, res));
 router.get('/', (0, permission_middleware_1.permissionMiddleware)('VIEW_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.getClassesByYear(req, res));
+router.get('/:id/settlement-preview', (0, permission_middleware_1.permissionMiddleware)(['VIEW_CLASS', 'UPDATE_CLASS'], 'CLASS'), (req, res) => class_controller_1.classController.getSettlementPreview(req, res));
 router.get('/:id', (0, permission_middleware_1.permissionMiddleware)('VIEW_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.getClass(req, res));
 router.post('/', (0, permission_middleware_1.permissionMiddleware)('CREATE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.createClass(req, res));
 router.post('/templates', (0, permission_middleware_1.permissionMiddleware)('CREATE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.createTemplate(req, res));
+router.patch('/:id/expiration', (0, permission_middleware_1.permissionMiddleware)('UPDATE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.updateExpiration(req, res));
+router.post('/:id/settle-accounts', (0, permission_middleware_1.permissionMiddleware)('UPDATE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.settleAccounts(req, res));
+router.post('/:id/reopen-accounts', (0, permission_middleware_1.permissionMiddleware)('UPDATE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.reopenAccounts(req, res));
 router.delete('/:id', (0, permission_middleware_1.permissionMiddleware)('DELETE_CLASS', 'CLASS'), (req, res) => class_controller_1.classController.deleteClass(req, res));
 exports.default = router;
 //# sourceMappingURL=class.routes.js.map

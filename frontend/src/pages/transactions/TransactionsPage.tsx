@@ -1,786 +1,835 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { 
-    Search, Receipt, Download,   
-     Filter, RefreshCw, X, ChevronLeft, ChevronRight
-} from 'lucide-react';
-import apiClient from '../../api/client';
 import { format } from 'date-fns';
-import { formatCurrency } from '../../utils/currency';
+import toast from 'react-hot-toast';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Filter,
+  Receipt,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Tag,
+  X,
+} from 'lucide-react';
+import { M3Button, M3Card, M3Chip, M3MetricCard } from '../../components/m3/M3Components';
+import { useTopBarStore } from '../../store/topBarStore';
 import { useDebounce } from '../../hooks/useDebounce';
+import { classesService } from '../../api/services/classes.service';
+import apiClient from '../../api/client';
+import { formatCurrency } from '../../utils/currency';
+import type { ApiResponse } from '../../types';
 
 interface ExtendedTransaction {
+  _id: string;
+  enrollmentId: string;
+  studentId: string;
+  studentName: string;
+  studentAdmissionNumber: string;
+  studentPhone: string;
+  className: string;
+  academicYear: string;
+  type: 'CREDIT' | 'DEBIT';
+  amount: number;
+  referenceType: 'PAYMENT' | 'CONCESSION' | 'ADJUSTMENT' | 'CANCELLATION';
+  referenceId: string;
+  paymentMode: 'CASH' | 'UPI' | 'CARD' | 'CHEQUE' | 'BANK_TRANSFER' | 'N/A';
+  description: string;
+  createdAt: string;
+  createdBy: {
     _id: string;
-    enrollmentId: string;
-    studentId: string;
-    studentName: string;
-    studentAdmissionNumber: string;
-    studentPhone: string;
-    className: string;
-    academicYear: string;
-    type: 'CREDIT' | 'DEBIT';
-    amount: number;
-    referenceType: 'PAYMENT' | 'CONCESSION' | 'ADJUSTMENT' | 'CANCELLATION';
-    referenceId: string;
-    paymentMode: 'CASH' | 'UPI' | 'CARD' | 'CHEQUE' | 'BANK_TRANSFER' | 'N/A';
-    description: string;
-    createdAt: string;
-    createdBy: {
-        _id: string;
-        name: string;
-        email: string;
-    };
+    name: string;
+    email: string;
+  };
 }
 
+interface TransactionStats {
+  totalCredits: number;
+  totalDebits: number;
+  totalConcessions: number;
+  totalCount: number;
+}
+
+interface TransactionsPayload {
+  transactions: ExtendedTransaction[];
+  total: number;
+  stats: TransactionStats;
+}
+
+interface UserOption {
+  id?: string;
+  _id?: string;
+  name: string;
+}
+
+type TransactionQueryParams = {
+  limit: number;
+  skip: number;
+  search?: string;
+  type?: string;
+  referenceType?: string;
+  academicYear?: string;
+  createdBy?: string;
+  paymentMode?: string;
+  startDate?: string;
+  endDate?: string;
+};
+
+const REFERENCE_BADGE: Record<ExtendedTransaction['referenceType'], string> = {
+  PAYMENT: 'bg-tertiary-container text-on-tertiary-container',
+  CONCESSION: 'bg-secondary-container text-on-secondary-container',
+  CANCELLATION: 'bg-error-container text-on-error-container',
+  ADJUSTMENT: 'bg-surface-container-high text-on-surface-variant',
+};
+
+const MODE_LABELS: Record<ExtendedTransaction['paymentMode'], string> = {
+  CASH: 'Cash',
+  UPI: 'UPI',
+  CARD: 'Card',
+  CHEQUE: 'Cheque',
+  BANK_TRANSFER: 'Bank Transfer',
+  'N/A': '—',
+};
+
+const DEFAULT_YEARS = ['2026-27', '2025-26', '2024-25'];
+const PAGE_LIMIT = 50;
+
 export function TransactionsPage() {
-    const navigate = useNavigate();
+  const navigate = useNavigate();
+  const setTopBar = useTopBarStore((s) => s.setConfig);
+  const resetTopBar = useTopBarStore((s) => s.reset);
 
-    // Core Filter States
-    const [search, setSearch] = useState('');
-    const dSearch = useDebounce(search);
-    const [type, setType] = useState<string>('');
-    const [refType, setRefType] = useState<string>('');
-    const [academicYear, setAcademicYear] = useState<string>('');
-    const [receiver, setReceiver] = useState<string>('');
-    const [paymentMode, setPaymentMode] = useState<string>('');
-    
-    // Date Filters
-    const [startDate, setStartDate] = useState<string>('');
-    const [endDate, setEndDate] = useState<string>('');
+  const [search, setSearch] = useState('');
+  const dSearch = useDebounce(search, 300);
+  const [type, setType] = useState('');
+  const [refType, setRefType] = useState('');
+  const [academicYear, setAcademicYear] = useState('');
+  const [receiver, setReceiver] = useState('');
+  const [paymentMode, setPaymentMode] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [activeQuickDate, setActiveQuickDate] = useState<'today' | 'yesterday' | 'week' | 'month' | ''>('');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
-    // Pagination
-    const [page, setPage] = useState(1);
-    const limit = 50;
+  const [page, setPage] = useState(1);
+  const [isExporting, setIsExporting] = useState(false);
 
-    // Export Loading State
-    const [isExporting, setIsExporting] = useState(false);
+  const { data: usersRes } = useQuery({
+    queryKey: ['rbac-users'],
+    queryFn: () => apiClient.get<ApiResponse<UserOption[]>>('/rbac/users'),
+  });
+  const usersList = usersRes?.data?.data ?? [];
 
-    // Fetch system users for Authorized Receiver dropdown
-    const { data: usersRes } = useQuery({
-        queryKey: ['rbac-users'],
-        queryFn: () => apiClient.get('/rbac/users'),
-    });
-    const usersList = (usersRes?.data?.data || []) as any[];
+  const { data: sessionsRes } = useQuery({
+    queryKey: ['class-sessions'],
+    queryFn: () => classesService.listSessions(),
+  });
+  const sessionOptions = useMemo(() => {
+    const remote = sessionsRes?.data?.data ?? [];
+    return Array.from(new Set([...DEFAULT_YEARS, ...remote])).sort((a, b) => b.localeCompare(a));
+  }, [sessionsRes?.data?.data]);
 
-    // Build API query parameters for server pagination
-    const queryParams: any = {
-        limit,
-        skip: (page - 1) * limit
+  const queryParams = useMemo<TransactionQueryParams>(() => {
+    const params: TransactionQueryParams = {
+      limit: PAGE_LIMIT,
+      skip: (page - 1) * PAGE_LIMIT,
     };
-    if (dSearch) queryParams.search = dSearch;
-    if (type) queryParams.type = type;
-    if (refType) queryParams.referenceType = refType;
-    if (academicYear) queryParams.academicYear = academicYear;
-    if (receiver) queryParams.createdBy = receiver;
-    if (paymentMode) queryParams.paymentMode = paymentMode;
-    if (startDate) queryParams.startDate = startDate;
-    if (endDate) queryParams.endDate = endDate;
+    if (dSearch) params.search = dSearch;
+    if (type) params.type = type;
+    if (refType) params.referenceType = refType;
+    if (academicYear) params.academicYear = academicYear;
+    if (receiver) params.createdBy = receiver;
+    if (paymentMode) params.paymentMode = paymentMode;
+    if (startDate) params.startDate = startDate;
+    if (endDate) params.endDate = endDate;
+    return params;
+  }, [page, dSearch, type, refType, academicYear, receiver, paymentMode, startDate, endDate]);
 
-    // Fetch Transactions Query
-    const { data: txRes, isLoading, refetch, isFetching } = useQuery({
-        queryKey: ['reports-transactions', queryParams],
-        queryFn: () => apiClient.get('/reports/transactions', { params: queryParams }),
-    });
+  const { data: txRes, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['reports-transactions', queryParams],
+    queryFn: () => apiClient.get<ApiResponse<TransactionsPayload>>('/reports/transactions', { params: queryParams }),
+  });
 
-    const paginatedTransactions = (txRes?.data?.data?.transactions || []) as ExtendedTransaction[];
-    const totalCount = txRes?.data?.data?.total || 0;
-    const stats = txRes?.data?.data?.stats || {
-        totalCredits: 0,
-        totalDebits: 0,
-        totalConcessions: 0,
-        totalCount: 0
-    };
+  const payload = txRes?.data?.data;
+  const paginatedTransactions = payload?.transactions ?? [];
+  const totalCount = payload?.total ?? 0;
+  const stats: TransactionStats = payload?.stats ?? {
+    totalCredits: 0,
+    totalDebits: 0,
+    totalConcessions: 0,
+    totalCount: 0,
+  };
 
-    // Reset pagination on filter change
-    useEffect(() => {
-        setPage(1);
-    }, [search, type, refType, academicYear, receiver, paymentMode, startDate, endDate]);
+  const totalPages = Math.ceil(totalCount / PAGE_LIMIT) || 1;
+  const startIndex = (page - 1) * PAGE_LIMIT;
 
-    const totalPages = Math.ceil(totalCount / limit) || 1;
-    const startIndex = (page - 1) * limit;
+  const activeFilterCount = [type, refType, academicYear, receiver, paymentMode, startDate, endDate].filter(Boolean).length;
 
-    // Export to Excel Function (fetches complete filtered set in one go)
-    const handleExportExcel = async () => {
-        setIsExporting(true);
-        try {
-            // Fetch all entries with the same filters but without pagination slicing
-            const exportParams = {
-                ...queryParams,
-                limit: 100000,
-                skip: 0
-            };
+  const handleQuickDate = (range: 'today' | 'yesterday' | 'week' | 'month' | 'reset') => {
+    const today = new Date();
+    setPage(1);
+    if (range === 'today') {
+      const dateStr = format(today, 'yyyy-MM-dd');
+      setStartDate(dateStr);
+      setEndDate(dateStr);
+      setActiveQuickDate('today');
+    } else if (range === 'yesterday') {
+      const yesterday = new Date(today);
+      yesterday.setDate(today.getDate() - 1);
+      const dateStr = format(yesterday, 'yyyy-MM-dd');
+      setStartDate(dateStr);
+      setEndDate(dateStr);
+      setActiveQuickDate('yesterday');
+    } else if (range === 'week') {
+      const lastWeek = new Date(today);
+      lastWeek.setDate(today.getDate() - 7);
+      setStartDate(format(lastWeek, 'yyyy-MM-dd'));
+      setEndDate(format(today, 'yyyy-MM-dd'));
+      setActiveQuickDate('week');
+    } else if (range === 'month') {
+      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+      setStartDate(format(firstDay, 'yyyy-MM-dd'));
+      setEndDate(format(today, 'yyyy-MM-dd'));
+      setActiveQuickDate('month');
+    } else {
+      setStartDate('');
+      setEndDate('');
+      setActiveQuickDate('');
+    }
+  };
 
-            const res = await apiClient.get('/reports/transactions', { params: exportParams });
-            const allTxs = (res?.data?.data?.transactions || []) as ExtendedTransaction[];
+  const resetFilters = () => {
+    setSearch('');
+    setType('');
+    setRefType('');
+    setAcademicYear('');
+    setReceiver('');
+    setPaymentMode('');
+    setStartDate('');
+    setEndDate('');
+    setActiveQuickDate('');
+    setPage(1);
+  };
 
-            if (allTxs.length === 0) {
-                alert('No transaction records found to export.');
-                return;
-            }
+  const handleExportExcel = useCallback(async () => {
+    setIsExporting(true);
+    try {
+      const exportParams: TransactionQueryParams = {
+        ...queryParams,
+        limit: 100000,
+        skip: 0,
+      };
+      const res = await apiClient.get<ApiResponse<TransactionsPayload>>('/reports/transactions', {
+        params: exportParams,
+      });
+      const allTxs = res.data?.data?.transactions ?? [];
+      if (allTxs.length === 0) {
+        toast.error('No transaction records found to export.');
+        return;
+      }
 
-            // Excel CSV with UTF-8 BOM to force MS Excel to load Unicode columns without encoding corruption
-            const headers = [
-                'Transaction ID',
-                'Date & Time',
-                'Student Name',
-                'Admission ID',
-                'Class & Section',
-                'Academic Year',
-                'Transaction Type',
-                'Category',
-                'Payment Mode',
-                'Amount (INR)',
-                'Authorized Receiver',
-                'Description'
-            ];
+      const headers = [
+        'Transaction ID',
+        'Date & Time',
+        'Student Name',
+        'Admission ID',
+        'Class & Section',
+        'Academic Year',
+        'Transaction Type',
+        'Category',
+        'Payment Mode',
+        'Amount (INR)',
+        'Authorized Receiver',
+        'Description',
+      ];
 
-            const rows = allTxs.map(t => [
-                t._id,
-                format(new Date(t.createdAt), 'yyyy-MM-dd HH:mm:ss'),
-                `"${t.studentName.replace(/"/g, '""')}"`,
-                t.studentAdmissionNumber,
-                `"${t.className.replace(/"/g, '""')}"`,
-                t.academicYear,
-                t.type,
-                t.referenceType,
-                t.paymentMode,
-                t.amount,
-                `"${t.createdBy?.name?.replace(/"/g, '""') || 'System'}"`,
-                `"${(t.description || '').replace(/"/g, '""')}"`
-            ]);
+      const rows = allTxs.map((t) => [
+        t._id,
+        format(new Date(t.createdAt), 'yyyy-MM-dd HH:mm:ss'),
+        `"${t.studentName.replace(/"/g, '""')}"`,
+        t.studentAdmissionNumber,
+        `"${t.className.replace(/"/g, '""')}"`,
+        t.academicYear,
+        t.type,
+        t.referenceType,
+        t.paymentMode,
+        t.amount,
+        `"${(t.createdBy?.name || 'System').replace(/"/g, '""')}"`,
+        `"${(t.description || '').replace(/"/g, '""')}"`,
+      ]);
 
-            const csvContent = '\u00EF\u00BB\u00BF' // UTF-8 BOM
-                + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+      const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Transactions_Register_${format(new Date(), 'yyyy-MM-dd')}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error('Failed to export transaction register.');
+    } finally {
+      setIsExporting(false);
+    }
+  }, [queryParams]);
 
-            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.setAttribute('href', url);
-            link.setAttribute('download', `Transactions_Register_${format(new Date(), 'yyyy-MM-dd')}.csv`);
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-        } catch (err) {
-            console.error('Export Error:', err);
-            alert('Failed to export transaction register.');
-        } finally {
-            setIsExporting(false);
-        }
-    };
-
-    // Quick Date Range helper
-    const handleQuickDate = (range: 'today' | 'yesterday' | 'week' | 'month' | 'reset') => {
-        const today = new Date();
-        if (range === 'today') {
-            const dateStr = format(today, 'yyyy-MM-dd');
-            setStartDate(dateStr);
-            setEndDate(dateStr);
-        } else if (range === 'yesterday') {
-            const yesterday = new Date(today);
-            yesterday.setDate(today.getDate() - 1);
-            const dateStr = format(yesterday, 'yyyy-MM-dd');
-            setStartDate(dateStr);
-            setEndDate(dateStr);
-        } else if (range === 'week') {
-            const lastWeek = new Date(today);
-            lastWeek.setDate(today.getDate() - 7);
-            setStartDate(format(lastWeek, 'yyyy-MM-dd'));
-            setEndDate(format(today, 'yyyy-MM-dd'));
-        } else if (range === 'month') {
-            const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-            setStartDate(format(firstDay, 'yyyy-MM-dd'));
-            setEndDate(format(today, 'yyyy-MM-dd'));
-        } else {
-            setStartDate('');
-            setEndDate('');
-        }
-    };
-
-    const resetFilters = () => {
-        setSearch('');
-        setType('');
-        setRefType('');
-        setAcademicYear('');
-        setReceiver('');
-        setPaymentMode('');
-        setStartDate('');
-        setEndDate('');
-        setPage(1);
-    };
-
-    // Render numbered page links for pagination
-    const renderPageNumbers = () => {
-        const pages = [];
-        const maxVisible = 5;
-        
-        let start = Math.max(1, page - Math.floor(maxVisible / 2));
-        let end = Math.min(totalPages, start + maxVisible - 1);
-
-        if (end - start + 1 < maxVisible) {
-            start = Math.max(1, end - maxVisible + 1);
-        }
-
-        for (let i = start; i <= end; i++) {
-            pages.push(
-                <button
-                    key={i}
-                    onClick={() => setPage(i)}
-                    className={page === i ? 'btn-primary' : 'btn-secondary'}
-                    style={{
-                        padding: '6px 12px',
-                        fontSize: '0.78rem',
-                        minWidth: 32,
-                        height: 32,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        borderRadius: 6,
-                        ...(page === i ? {} : { background: 'var(--bg-surface)' })
-                    }}
-                >
-                    {i}
-                </button>
-            );
-        }
-        return pages;
-    };
-
-    return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 24, paddingBottom: 40 }}>
-            
-            {/* ── Summary Stats Cards ── */}
-            <div style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 16
-            }}>
-                <div className="card" style={{ padding: 20, borderLeft: '4px solid var(--success)' }}>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase', marginBottom: 4 }}>
-                        Total Collected (Credits)
-                    </div>
-                    <div style={{ fontSize: '1.625rem', fontWeight: 800, color: 'var(--success)', letterSpacing: '-0.02em' }}>
-                        {formatCurrency(stats.totalCredits)}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                        Calculated across all matching results
-                    </div>
-                </div>
-
-                <div className="card" style={{ padding: 20, borderLeft: '4px solid var(--danger)' }}>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase', marginBottom: 4 }}>
-                        Total Reversed (Debits)
-                    </div>
-                    <div style={{ fontSize: '1.625rem', fontWeight: 800, color: 'var(--danger)', letterSpacing: '-0.02em' }}>
-                        {formatCurrency(stats.totalDebits)}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                        Cancellations and reversals
-                    </div>
-                </div>
-
-                <div className="card" style={{ padding: 20, borderLeft: '4px solid var(--warning)' }}>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase', marginBottom: 4 }}>
-                        Total Concessions
-                    </div>
-                    <div style={{ fontSize: '1.625rem', fontWeight: 800, color: 'var(--warning)', letterSpacing: '-0.02em' }}>
-                        {formatCurrency(stats.totalConcessions)}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                        Waived concession values
-                    </div>
-                </div>
-
-                <div className="card" style={{ padding: 20, borderLeft: '4px solid #6366f1' }}>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase', marginBottom: 4 }}>
-                        Filtered Entries Count
-                    </div>
-                    <div style={{ fontSize: '1.625rem', fontWeight: 800, color: '#6366f1', letterSpacing: '-0.02em' }}>
-                        {stats.totalCount}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                        In current date range & filters
-                    </div>
-                </div>
-            </div>
-
-            {/* ── Detailed Search & Filters Panel ── */}
-            <div className="card" style={{ padding: 20 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Filter size={18} color="#6366f1" /> Advanced Transaction Filters
-                    </h3>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                        <button 
-                            className="btn-secondary" 
-                            style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 6 }}
-                            onClick={() => refetch()}
-                            disabled={isLoading || isFetching}
-                        >
-                            <RefreshCw size={12} className={isFetching ? 'spin' : ''} /> Refresh
-                        </button>
-                        <button 
-                            className="btn-secondary" 
-                            style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 6 }}
-                            onClick={resetFilters}
-                        >
-                            <X size={12} /> Clear Filters
-                        </button>
-                    </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 16 }}>
-                    {/* Student Search */}
-                    <div>
-                        <label className="form-label">Search Student</label>
-                        <div style={{ position: 'relative' }}>
-                            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                            <input 
-                                value={search}
-                                onChange={e => setSearch(e.target.value)}
-                                className="form-input" 
-                                placeholder="Student name or ID..."
-                                style={{ paddingLeft: 30 }}
-                            />
-                        </div>
-                    </div>
-
-                    {/* Transaction Type */}
-                    <div>
-                        <label className="form-label">Transaction Type</label>
-                        <select 
-                            value={type}
-                            onChange={e => setType(e.target.value)}
-                            className="form-select"
-                        >
-                            <option value="">All Types</option>
-                            <option value="CREDIT">CREDIT (Collections)</option>
-                            <option value="DEBIT">DEBIT (Cancellations/Charges)</option>
-                        </select>
-                    </div>
-
-                    {/* Category */}
-                    <div>
-                        <label className="form-label">Category</label>
-                        <select 
-                            value={refType}
-                            onChange={e => setRefType(e.target.value)}
-                            className="form-select"
-                        >
-                            <option value="">All Categories</option>
-                            <option value="PAYMENT">PAYMENT</option>
-                            <option value="CONCESSION">CONCESSION</option>
-                            <option value="CANCELLATION">CANCELLATION</option>
-                            <option value="ADJUSTMENT">ADJUSTMENT</option>
-                        </select>
-                    </div>
-
-                    {/* Payment Mode */}
-                    <div>
-                        <label className="form-label">Payment Mode</label>
-                        <select 
-                            value={paymentMode}
-                            onChange={e => setPaymentMode(e.target.value)}
-                            className="form-select"
-                        >
-                            <option value="">All Modes</option>
-                            <option value="CASH">CASH</option>
-                            <option value="UPI">UPI</option>
-                            <option value="CARD">CARD</option>
-                            <option value="CHEQUE">CHEQUE</option>
-                            <option value="BANK_TRANSFER">BANK TRANSFER</option>
-                        </select>
-                    </div>
-
-                    {/* Receiver */}
-                    <div>
-                        <label className="form-label">Authorized Receiver</label>
-                        <select 
-                            value={receiver}
-                            onChange={e => setReceiver(e.target.value)}
-                            className="form-select"
-                        >
-                            <option value="">All Receivers</option>
-                            {usersList.map((u: any) => (
-                                <option key={u.id || u._id} value={u.id || u._id}>
-                                    {u.name}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    {/* Academic Year */}
-                    <div>
-                        <label className="form-label">Academic Year</label>
-                        <select 
-                            value={academicYear}
-                            onChange={e => setAcademicYear(e.target.value)}
-                            className="form-select"
-                        >
-                            <option value="">All Years</option>
-                            <option value="2026-27">2026-27</option>
-                            <option value="2025-26">2025-26</option>
-                            <option value="2024-25">2024-25</option>
-                        </select>
-                    </div>
-
-                    {/* Date Picker Controls */}
-                    <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px dashed var(--border)', paddingTop: 16 }}>
-                        <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                            Date Range Filter
-                        </div>
-                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <input 
-                                    type="date" 
-                                    value={startDate} 
-                                    onChange={e => setStartDate(e.target.value)} 
-                                    className="form-input" 
-                                    style={{ width: 140 }} 
-                                />
-                                <span style={{ color: 'var(--text-muted)' }}>to</span>
-                                <input 
-                                    type="date" 
-                                    value={endDate} 
-                                    onChange={e => setEndDate(e.target.value)} 
-                                    className="form-input" 
-                                    style={{ width: 140 }} 
-                                />
-                            </div>
-
-                            {/* Quick Select Buttons */}
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                                <button type="button" className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.72rem', borderRadius: 6 }} onClick={() => handleQuickDate('today')}>Today</button>
-                                <button type="button" className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.72rem', borderRadius: 6 }} onClick={() => handleQuickDate('yesterday')}>Yesterday</button>
-                                <button type="button" className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.72rem', borderRadius: 6 }} onClick={() => handleQuickDate('week')}>Last 7 Days</button>
-                                <button type="button" className="btn-secondary" style={{ padding: '6px 12px', fontSize: '0.72rem', borderRadius: 6 }} onClick={() => handleQuickDate('month')}>This Month</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            {/* ── Table / Grid Section ── */}
-            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-                <div style={{ padding: '18px 24px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                    <div>
-                        <h3 style={{ fontSize: '1.06rem', fontWeight: 800 }}>Ledger Transactions Log</h3>
-                        <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                            Showing {startIndex + 1} - {Math.min(startIndex + limit, totalCount)} of {totalCount} total entries
-                        </p>
-                    </div>
-                    {totalCount > 0 && (
-                        <button 
-                            className="btn-primary" 
-                            style={{ 
-                                display: 'flex', 
-                                alignItems: 'center', 
-                                gap: 8,
-                                background: '#107c41', // Classic Microsoft Excel Green
-                                borderColor: '#107c41' 
-                            }}
-                            onClick={handleExportExcel}
-                            disabled={isExporting}
-                            onMouseEnter={e => e.currentTarget.style.background = '#0e6c38'}
-                            onMouseLeave={e => e.currentTarget.style.background = '#107c41'}
-                        >
-                            <Download size={14} /> {isExporting ? 'Exporting...' : 'Export Excel'}
-                        </button>
-                    )}
-                </div>
-
-                {/* Desktop View */}
-                <div className="table-container desktop-only">
-                    <table className="data-table">
-                        <thead>
-                            <tr>
-                                <th>Date & Time</th>
-                                <th>Student Details</th>
-                                <th>Class & Year</th>
-                                <th>Type</th>
-                                <th>Category</th>
-                                <th>Mode</th>
-                                <th style={{ textAlign: 'right' }}>Amount</th>
-                                <th>Receiver</th>
-                                <th>Details</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {isLoading ? (
-                                <tr>
-                                    <td colSpan={9} style={{ textAlign: 'center', padding: '60px 0' }}>
-                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-                                            <div className="spin" style={{ width: 30, height: 30, border: '3px solid var(--border)', borderTopColor: '#6366f1', borderRadius: '50%' }} />
-                                            <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Loading financial transaction log...</span>
-                                        </div>
-                                    </td>
-                                </tr>
-                            ) : paginatedTransactions.length === 0 ? (
-                                <tr>
-                                    <td colSpan={9} style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-muted)' }}>
-                                        <Receipt size={40} style={{ opacity: 0.4, marginBottom: 8 }} />
-                                        <div style={{ fontWeight: 600 }}>No transactions found</div>
-                                        <div style={{ fontSize: '0.78rem', marginTop: 4 }}>Try clearing or widening your query filters.</div>
-                                    </td>
-                                </tr>
-                            ) : (
-                                paginatedTransactions.map((tx) => {
-                                    const isCredit = tx.type === 'CREDIT';
-                                    return (
-                                        <tr key={tx._id} style={{ transition: 'background 0.2s' }}>
-                                            {/* Date & Time */}
-                                            <td>
-                                                <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>
-                                                    {format(new Date(tx.createdAt), 'dd MMM yyyy')}
-                                                </div>
-                                                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                                                    {format(new Date(tx.createdAt), 'hh:mm a')}
-                                                </div>
-                                            </td>
-
-                                            {/* Student Details */}
-                                            <td>
-                                                <button
-                                                    onClick={() => navigate(`/ledger?studentId=${tx.studentId}&enrollmentId=${tx.enrollmentId}`)}
-                                                    style={{
-                                                        border: 'none', background: 'transparent', padding: 0, margin: 0, textAlign: 'left',
-                                                        cursor: 'pointer', display: 'flex', flexDirection: 'column'
-                                                    }}
-                                                    title="Click to view full student ledger"
-                                                    onMouseEnter={e => e.currentTarget.style.textDecoration = 'underline'}
-                                                    onMouseLeave={e => e.currentTarget.style.textDecoration = 'none'}
-                                                >
-                                                    <span style={{ fontWeight: 700, color: 'var(--accent)', fontSize: '0.85rem' }}>
-                                                        {tx.studentName}
-                                                    </span>
-                                                    <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
-                                                        ADM ID: <strong>{tx.studentAdmissionNumber}</strong>
-                                                    </span>
-                                                </button>
-                                            </td>
-
-                                            {/* Class & Academic Year */}
-                                            <td>
-                                                <div style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
-                                                    {tx.className}
-                                                </div>
-                                                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                                                    Session: {tx.academicYear}
-                                                </div>
-                                            </td>
-
-                                            {/* Type Badge */}
-                                            <td>
-                                                <span style={{
-                                                    fontSize: '0.66rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4,
-                                                    background: isCredit ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)',
-                                                    color: isCredit ? '#10b981' : '#ef4444',
-                                                    border: `1px solid ${isCredit ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)'}`
-                                                }}>
-                                                    {tx.type}
-                                                </span>
-                                            </td>
-
-                                            {/* Category Badge */}
-                                            <td>
-                                                <span style={{
-                                                    fontSize: '0.66rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4,
-                                                    background: tx.referenceType === 'PAYMENT' ? 'rgba(99,102,241,0.08)' :
-                                                                tx.referenceType === 'CONCESSION' ? 'rgba(245,158,11,0.08)' :
-                                                                tx.referenceType === 'CANCELLATION' ? 'rgba(239,68,68,0.08)' : 'rgba(107,114,128,0.08)',
-                                                    color: tx.referenceType === 'PAYMENT' ? '#6366f1' :
-                                                            tx.referenceType === 'CONCESSION' ? '#f59e0b' :
-                                                            tx.referenceType === 'CANCELLATION' ? '#ef4444' : '#6b7280',
-                                                    border: `1px solid ${
-                                                                tx.referenceType === 'PAYMENT' ? 'rgba(99,102,241,0.15)' :
-                                                                tx.referenceType === 'CONCESSION' ? 'rgba(245,158,11,0.15)' :
-                                                                tx.referenceType === 'CANCELLATION' ? 'rgba(239,68,68,0.15)' : 'rgba(107,114,128,0.15)'
-                                                            }`
-                                                }}>
-                                                    {tx.referenceType}
-                                                </span>
-                                            </td>
-
-                                            {/* Payment Mode Badge */}
-                                            <td>
-                                                <span style={{
-                                                    fontSize: '0.66rem', fontWeight: 800, padding: '2px 8px', borderRadius: 4,
-                                                    background: tx.paymentMode === 'CASH' ? 'rgba(16,185,129,0.08)' :
-                                                                tx.paymentMode === 'UPI' ? 'rgba(99,102,241,0.08)' :
-                                                                tx.paymentMode === 'CARD' ? 'rgba(236,72,153,0.08)' :
-                                                                tx.paymentMode === 'BANK_TRANSFER' ? 'rgba(59,130,246,0.08)' :
-                                                                tx.paymentMode === 'CHEQUE' ? 'rgba(245,158,11,0.08)' : 'transparent',
-                                                    color: tx.paymentMode === 'CASH' ? '#10b981' :
-                                                            tx.paymentMode === 'UPI' ? '#6366f1' :
-                                                            tx.paymentMode === 'CARD' ? '#ec4899' :
-                                                            tx.paymentMode === 'BANK_TRANSFER' ? '#3b82f6' :
-                                                            tx.paymentMode === 'CHEQUE' ? '#f59e0b' : 'var(--text-muted)',
-                                                    border: `1px solid ${
-                                                                tx.paymentMode === 'CASH' ? 'rgba(16,185,129,0.15)' :
-                                                                tx.paymentMode === 'UPI' ? 'rgba(99,102,241,0.15)' :
-                                                                tx.paymentMode === 'CARD' ? 'rgba(236,72,153,0.15)' :
-                                                                tx.paymentMode === 'BANK_TRANSFER' ? 'rgba(59,130,246,0.15)' :
-                                                                tx.paymentMode === 'CHEQUE' ? 'rgba(245,158,11,0.15)' : 'transparent'
-                                                            }`
-                                                }}>
-                                                    {tx.paymentMode}
-                                                </span>
-                                            </td>
-
-                                            {/* Amount */}
-                                            <td style={{ textAlign: 'right' }}>
-                                                <div style={{
-                                                    fontWeight: 800,
-                                                    fontSize: '0.9rem',
-                                                    color: isCredit ? '#10b981' : '#ef4444'
-                                                }}>
-                                                    {isCredit ? '+' : '-'}{formatCurrency(tx.amount)}
-                                                </div>
-                                            </td>
-
-                                            {/* Receiver Name */}
-                                            <td>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                                    <div style={{
-                                                        width: 20, height: 20, borderRadius: '50%', background: 'rgba(99,102,241,0.1)',
-                                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                        fontSize: '0.625rem', color: '#6366f1', fontWeight: 800
-                                                    }}>
-                                                        {(tx.createdBy?.name || 'A').charAt(0).toUpperCase()}
-                                                    </div>
-                                                    <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-primary)' }}>
-                                                        {tx.createdBy?.name || 'System'}
-                                                    </span>
-                                                </div>
-                                            </td>
-
-                                            {/* Description details */}
-                                            <td style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                                                <span style={{ fontSize: '0.78rem' }}>{tx.description || 'No description recorded'}</span>
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-
-                {/* Mobile Cards View */}
-                <div className="mobile-only">
-                    {isLoading ? (
-                        Array.from({ length: 3 }).map((_, i) => (
-                            <div key={i} className="mobile-card-item" style={{ marginBottom: 12, padding: 16 }}>
-                                <div className="skeleton" style={{ height: 20, width: '40%', marginBottom: 10 }} />
-                                <div className="skeleton" style={{ height: 14, width: '70%', marginBottom: 6 }} />
-                                <div className="skeleton" style={{ height: 14, width: '60%' }} />
-                            </div>
-                        ))
-                    ) : paginatedTransactions.length === 0 ? (
-                        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 12 }}>
-                            No transactions found matching filters.
-                        </div>
-                    ) : (
-                        <div className="mobile-card" style={{ padding: '0 16px' }}>
-                            {paginatedTransactions.map((tx) => {
-                                const isCredit = tx.type === 'CREDIT';
-                                return (
-                                    <div key={tx._id} className="mobile-card-item" style={{ marginBottom: 12, border: '1px solid var(--border)', borderRadius: 12, padding: 16, background: 'var(--bg-surface)' }}>
-                                        <div className="mobile-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border)', paddingBottom: 10, marginBottom: 10 }}>
-                                            <div>
-                                                <div className="mobile-card-title" style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-primary)' }}>
-                                                    {tx.studentName} <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#6366f1', marginLeft: 6 }}>({tx.className})</span>
-                                                </div>
-                                                <div className="mobile-card-subtitle" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                                                    ID: {tx.studentAdmissionNumber} · {format(new Date(tx.createdAt), 'dd MMM yyyy hh:mm a')}
-                                                </div>
-                                            </div>
-                                            <span style={{
-                                                padding: '4px 10px', borderRadius: 99, fontSize: '0.72rem', fontWeight: 800,
-                                                background: isCredit ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
-                                                color: isCredit ? '#10b981' : '#ef4444',
-                                                textTransform: 'uppercase', letterSpacing: '0.04em'
-                                            }}>
-                                                {tx.type}
-                                            </span>
-                                        </div>
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                            <div className="mobile-card-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem' }}>
-                                                <span className="mobile-card-row-label" style={{ color: 'var(--text-muted)' }}>Category</span>
-                                                <span style={{
-                                                    fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: 6,
-                                                    background: tx.referenceType === 'PAYMENT' ? 'rgba(99,102,241,0.08)' : 'rgba(245,158,11,0.08)',
-                                                    color: tx.referenceType === 'PAYMENT' ? '#6366f1' : '#f59e0b'
-                                                }}>{tx.referenceType}</span>
-                                            </div>
-                                            <div className="mobile-card-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
-                                                <span className="mobile-card-row-label" style={{ color: 'var(--text-muted)' }}>Payment Mode</span>
-                                                <span className="mobile-card-row-value" style={{ fontWeight: 700 }}>{tx.paymentMode}</span>
-                                            </div>
-                                            <div className="mobile-card-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
-                                                <span className="mobile-card-row-label" style={{ color: 'var(--text-muted)' }}>Receiver</span>
-                                                <span className="mobile-card-row-value" style={{ fontWeight: 600 }}>{tx.createdBy?.name || 'System'}</span>
-                                            </div>
-                                            <div className="mobile-card-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
-                                                <span className="mobile-card-row-label" style={{ color: 'var(--text-muted)' }}>Description</span>
-                                                <span className="mobile-card-row-value" style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>{tx.description || '—'}</span>
-                                            </div>
-                                            <div className="mobile-card-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
-                                                <span className="mobile-card-row-label" style={{ color: 'var(--text-muted)' }}>Amount</span>
-                                                <span className="mobile-card-row-value" style={{ fontWeight: 800, color: isCredit ? '#10b981' : '#ef4444' }}>
-                                                    {isCredit ? '+' : '-'}{formatCurrency(tx.amount)}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
-
-                {/* ── Table Pagination Footer ── */}
-                {totalCount > 0 && (
-                    <div style={{ padding: '16px 24px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
-                            Showing <strong>{startIndex + 1}</strong> - <strong>{Math.min(startIndex + limit, totalCount)}</strong> of <strong>{totalCount}</strong> transactions
-                        </div>
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                            <button 
-                                className="btn-secondary" 
-                                style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 4, height: 32 }}
-                                onClick={() => setPage(p => Math.max(1, p - 1))}
-                                disabled={page === 1}
-                            >
-                                <ChevronLeft size={14} /> Prev
-                            </button>
-                            
-                            <div style={{ display: 'flex', gap: 4 }}>
-                                {renderPageNumbers()}
-                            </div>
-
-                            <button 
-                                className="btn-secondary" 
-                                style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 4, height: 32 }}
-                                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                                disabled={page === totalPages}
-                            >
-                                Next <ChevronRight size={14} />
-                            </button>
-                        </div>
-                    </div>
-                )}
-            </div>
-            
-            {/* Spinning styling animation keyframes wrapper */}
-            <style>{`
-                .spin {
-                    animation: spin 0.8s linear infinite;
-                }
-                @keyframes spin {
-                    to { transform: rotate(360deg); }
-                }
-            `}</style>
+  useEffect(() => {
+    setTopBar({
+      title: 'Transactions',
+      subtitle: 'Audit-grade financial ledger across collections, concessions, and reversals',
+      actions: (
+        <div className="flex items-center gap-2">
+          <M3Button
+            variant="outlined"
+            size="sm"
+            onClick={() => refetch()}
+            disabled={isLoading || isFetching}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </M3Button>
+          <M3Button
+            variant="tonal"
+            size="sm"
+            onClick={handleExportExcel}
+            disabled={totalCount === 0 || isExporting}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isExporting ? 'Exporting...' : 'Export CSV'}</span>
+          </M3Button>
         </div>
-    );
+      ),
+    });
+  }, [setTopBar, refetch, isLoading, isFetching, handleExportExcel, totalCount, isExporting]);
+
+  useEffect(() => {
+    return () => resetTopBar();
+  }, [resetTopBar]);
+
+  const pageNumbers = useMemo(() => {
+    const maxVisible = 5;
+    let start = Math.max(1, page - Math.floor(maxVisible / 2));
+    const end = Math.min(totalPages, start + maxVisible - 1);
+    if (end - start + 1 < maxVisible) {
+      start = Math.max(1, end - maxVisible + 1);
+    }
+    const nums: number[] = [];
+    for (let i = start; i <= end; i++) nums.push(i);
+    return nums;
+  }, [page, totalPages]);
+
+  return (
+    <div className="space-y-4">
+      {/* Restricted Financial Metrics (Permitted in Transactions tab) */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <M3MetricCard
+          label="Total Collected"
+          value={formatCurrency(stats.totalCredits)}
+          caption="Matching credits"
+          icon={ArrowDownLeft}
+          tone="primary"
+        />
+        <M3MetricCard
+          label="Total Reversed"
+          value={formatCurrency(stats.totalDebits)}
+          caption="Cancellations & debits"
+          icon={ArrowUpRight}
+          tone="danger"
+        />
+        <M3MetricCard
+          label="Concessions"
+          value={formatCurrency(stats.totalConcessions)}
+          caption="Fee waivers applied"
+          icon={Tag}
+          tone="neutral"
+        />
+        <M3MetricCard
+          label="Filtered Entries"
+          value={stats.totalCount.toLocaleString('en-IN')}
+          caption="Matching active filters"
+          icon={Receipt}
+          tone="neutral"
+        />
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <M3Card variant="outlined" className="p-4 space-y-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          {/* Student Search Input */}
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search student name or admission number..."
+              className="w-full h-10 pl-10 pr-9 rounded-full bg-surface-container border border-outline-variant/60 text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-all"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+                aria-label="Clear search"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-on-surface-variant hover:bg-surface-container-high cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Quick Date Chips + Mobile Filters Toggle */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                { id: 'today', label: 'Today' },
+                { id: 'yesterday', label: 'Yesterday' },
+                { id: 'week', label: '7 Days' },
+                { id: 'month', label: 'This Month' },
+              ] as const
+            ).map((item) => (
+              <M3Chip
+                key={item.id}
+                selected={activeQuickDate === item.id}
+                onClick={() =>
+                  handleQuickDate(activeQuickDate === item.id ? 'reset' : item.id)
+                }
+              >
+                {item.label}
+              </M3Chip>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              className={`sm:hidden inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                mobileFiltersOpen || activeFilterCount > 0
+                  ? 'bg-secondary-container text-on-secondary-container border-transparent'
+                  : 'bg-surface border-outline-variant text-on-surface-variant'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+            </button>
+
+            {(activeFilterCount > 0 || search) && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 min-h-[36px] px-2.5 text-xs font-semibold text-primary hover:underline cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-facet Filters Grid (always visible on sm+, collapsible on mobile) */}
+        <div
+          className={`${
+            mobileFiltersOpen ? 'grid' : 'hidden sm:grid'
+          } grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-3 border-t border-outline-variant/45`}
+        >
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Type
+            </label>
+            <select
+              value={type}
+              onChange={(e) => {
+                setType(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant/70 text-xs font-medium text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="">All Types</option>
+              <option value="CREDIT">Credit (Collections)</option>
+              <option value="DEBIT">Debit (Reversals)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Category
+            </label>
+            <select
+              value={refType}
+              onChange={(e) => {
+                setRefType(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant/70 text-xs font-medium text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="">All Categories</option>
+              <option value="PAYMENT">Payment</option>
+              <option value="CONCESSION">Concession</option>
+              <option value="CANCELLATION">Cancellation</option>
+              <option value="ADJUSTMENT">Adjustment</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Mode
+            </label>
+            <select
+              value={paymentMode}
+              onChange={(e) => {
+                setPaymentMode(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant/70 text-xs font-medium text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="">All Modes</option>
+              <option value="CASH">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="CARD">Card</option>
+              <option value="CHEQUE">Cheque</option>
+              <option value="BANK_TRANSFER">Bank Transfer</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Receiver
+            </label>
+            <select
+              value={receiver}
+              onChange={(e) => {
+                setReceiver(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant/70 text-xs font-medium text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="">All Receivers</option>
+              {usersList.map((u) => {
+                const uid = u.id || u._id || '';
+                return (
+                  <option key={uid} value={uid}>
+                    {u.name}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Academic Year
+            </label>
+            <select
+              value={academicYear}
+              onChange={(e) => {
+                setAcademicYear(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant/70 text-xs font-medium text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="">All Years</option>
+              {sessionOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="col-span-2 sm:col-span-3 lg:col-span-1">
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant mb-1">
+              Date Range
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={startDate}
+                aria-label="Start date"
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setActiveQuickDate('');
+                  setPage(1);
+                }}
+                className="w-full h-9 px-2 rounded-xl bg-surface-container border border-outline-variant/70 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+              />
+              <span className="text-[11px] text-on-surface-variant shrink-0">–</span>
+              <input
+                type="date"
+                value={endDate}
+                aria-label="End date"
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setActiveQuickDate('');
+                  setPage(1);
+                }}
+                className="w-full h-9 px-2 rounded-xl bg-surface-container border border-outline-variant/70 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+        </div>
+      </M3Card>
+
+      {/* Register Table & Mobile Cards */}
+      <M3Card variant="elevated" className="overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-outline-variant/50 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Filter className="w-4 h-4 text-primary" />
+            <h3 className="text-sm font-bold text-on-surface">Transaction Register</h3>
+          </div>
+          <span className="text-xs text-on-surface-variant tabular-nums">
+            {totalCount > 0
+              ? `Showing ${startIndex + 1}–${Math.min(startIndex + PAGE_LIMIT, totalCount)} of ${totalCount}`
+              : '0 entries'}
+          </span>
+        </div>
+
+        {isLoading ? (
+          <div className="p-4 space-y-2.5">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className="h-14 rounded-xl bg-surface-container animate-pulse" />
+            ))}
+          </div>
+        ) : paginatedTransactions.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <Receipt className="w-10 h-10 text-on-surface-variant/40 mx-auto" />
+            <h4 className="text-sm font-bold text-on-surface">No transactions found</h4>
+            <p className="text-xs text-on-surface-variant">
+              Try adjusting your search query or clearing active filters.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden lg:block overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-outline-variant/60 bg-surface-container-low/80 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                    <th className="py-3 px-4">Date &amp; Time</th>
+                    <th className="py-3 px-3">Student</th>
+                    <th className="py-3 px-3">Class &amp; Year</th>
+                    <th className="py-3 px-3">Category</th>
+                    <th className="py-3 px-3">Mode</th>
+                    <th className="py-3 px-3 text-right">Amount</th>
+                    <th className="py-3 px-3">Receiver</th>
+                    <th className="py-3 px-4">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-outline-variant/45 text-xs">
+                  {paginatedTransactions.map((tx) => {
+                    const isCredit = tx.type === 'CREDIT';
+                    return (
+                      <tr
+                        key={tx._id}
+                        className="hover:bg-surface-container-low/70 transition-colors"
+                      >
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-semibold text-on-surface">
+                            {format(new Date(tx.createdAt), 'dd MMM yyyy')}
+                          </div>
+                          <div className="text-[11px] text-on-surface-variant">
+                            {format(new Date(tx.createdAt), 'hh:mm a')}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[200px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(`/ledger?studentId=${tx.studentId}&enrollmentId=${tx.enrollmentId}`)
+                            }
+                            title="Open student fee ledger"
+                            className="text-left group cursor-pointer"
+                          >
+                            <div className="font-semibold text-primary group-hover:underline truncate">
+                              {tx.studentName}
+                            </div>
+                            <div className="text-[11px] font-mono text-on-surface-variant">
+                              {tx.studentAdmissionNumber}
+                            </div>
+                          </button>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[190px]">
+                          <div className="font-semibold text-on-surface truncate">
+                            {tx.className}
+                          </div>
+                          <div className="text-[11px] text-on-surface-variant">
+                            {tx.academicYear}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              REFERENCE_BADGE[tx.referenceType]
+                            }`}
+                          >
+                            {tx.referenceType}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container border border-outline-variant/60 text-[11px] font-medium text-on-surface-variant">
+                            {MODE_LABELS[tx.paymentMode] ?? tx.paymentMode}
+                          </span>
+                        </td>
+
+                        <td
+                          className={`py-3 px-3 text-right font-bold text-sm tabular-nums whitespace-nowrap ${
+                            isCredit ? 'text-tertiary' : 'text-error'
+                          }`}
+                        >
+                          {isCredit ? '+' : '-'}
+                          {formatCurrency(tx.amount)}
+                        </td>
+
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-full bg-primary-container text-on-primary-container inline-flex items-center justify-center text-[10px] font-bold shrink-0">
+                              {(tx.createdBy?.name || 'S').charAt(0).toUpperCase()}
+                            </span>
+                            <span className="font-medium text-on-surface truncate max-w-[110px]">
+                              {tx.createdBy?.name || 'System'}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 max-w-[220px] text-on-surface-variant truncate">
+                          {tx.description || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile & Tablet Cards */}
+            <div className="lg:hidden divide-y divide-outline-variant/50">
+              {paginatedTransactions.map((tx) => {
+                const isCredit = tx.type === 'CREDIT';
+                return (
+                  <div key={tx._id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/ledger?studentId=${tx.studentId}&enrollmentId=${tx.enrollmentId}`)
+                        }
+                        className="text-left min-w-0 cursor-pointer"
+                      >
+                        <div className="text-sm font-bold text-primary truncate">
+                          {tx.studentName}
+                        </div>
+                        <div className="text-[11px] text-on-surface-variant truncate mt-0.5">
+                          <span className="font-mono">{tx.studentAdmissionNumber}</span> · {tx.className} (
+                          {tx.academicYear})
+                        </div>
+                      </button>
+
+                      <div
+                        className={`text-sm font-bold tabular-nums shrink-0 ${
+                          isCredit ? 'text-tertiary' : 'text-error'
+                        }`}
+                      >
+                        {isCredit ? '+' : '-'}
+                        {formatCurrency(tx.amount)}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          REFERENCE_BADGE[tx.referenceType]
+                        }`}
+                      >
+                        {tx.referenceType}
+                      </span>
+                      {tx.paymentMode !== 'N/A' && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container border border-outline-variant/60 text-[10px] font-medium text-on-surface-variant">
+                          {MODE_LABELS[tx.paymentMode] ?? tx.paymentMode}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-on-surface-variant ml-auto">
+                        {format(new Date(tx.createdAt), 'dd MMM · hh:mm a')}
+                      </span>
+                    </div>
+
+                    {(tx.description || tx.createdBy?.name) && (
+                      <div className="text-xs text-on-surface-variant flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/40">
+                        <span className="truncate">{tx.description || '—'}</span>
+                        <span className="shrink-0 font-medium text-on-surface">
+                          {tx.createdBy?.name || 'System'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* M3 Pagination Footer */}
+        {totalCount > 0 && (
+          <div className="px-4 py-3 border-t border-outline-variant/50 bg-surface-container-low/50 flex flex-col sm:flex-row items-center justify-between gap-3">
+            <span className="text-xs text-on-surface-variant tabular-nums">
+              Page <strong className="text-on-surface">{page}</strong> of{' '}
+              <strong className="text-on-surface">{totalPages}</strong> · {totalCount} records
+            </span>
+
+            <div className="flex items-center gap-1.5">
+              <M3Button
+                variant="outlined"
+                size="sm"
+                disabled={page === 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Prev</span>
+              </M3Button>
+
+              <div className="hidden sm:flex items-center gap-1">
+                {pageNumbers.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => setPage(num)}
+                    className={`w-8 h-8 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      page === num
+                        ? 'bg-primary text-on-primary shadow-2xs'
+                        : 'text-on-surface-variant hover:bg-surface-container-high'
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
+
+              <M3Button
+                variant="outlined"
+                size="sm"
+                disabled={page === totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                <span>Next</span>
+                <ChevronRight className="w-4 h-4" />
+              </M3Button>
+            </div>
+          </div>
+        )}
+      </M3Card>
+    </div>
+  );
 }

@@ -1,220 +1,363 @@
-import { useState, useEffect } from 'react';
-import { Settings, Moon, Sun, Monitor, Bell, Shield, Globe } from 'lucide-react';
-import { PageHeader } from '../../components/ui/PageHeader';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
+import {
+  Bell,
+  Check,
+  Eye,
+  EyeOff,
+  Mail,
+  Monitor,
+  Moon,
+  Save,
+  Shield,
+  Sun,
+  User as UserIcon,
+} from 'lucide-react';
+import { M3Button, M3Card } from '../../components/m3/M3Components';
+import { useTopBarStore } from '../../store/topBarStore';
 import { useThemeStore } from '../../store/themeStore';
 import { useAuthStore } from '../../store/authStore';
+import { authService } from '../../api/services/auth.service';
+import apiClient from '../../api/client';
+import type { ApiResponse } from '../../types';
 
-export function SettingsPage() {
-    const { theme, setTheme } = useThemeStore();
-    const user = useAuthStore((s) => s.user);
-
-    const [notifications, setNotifications] = useState(true);
-
-    return (
-        <div>
-            <PageHeader
-                title="Account Settings"
-                subtitle="Manage your personal preferences, display themes, and security settings."
-            />
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 20 }}>
-                {/* Profile */}
-                <div className="card" style={{ padding: 24 }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Globe size={18} color="#6366f1" /> Profile Information
-                    </h3>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                        <div>
-                            <label className="form-label">Full Name</label>
-                            <input className="form-input" value={user?.name || ''} readOnly style={{ background: 'var(--bg-subtle)', cursor: 'not-allowed' }} />
-                        </div>
-                        <div>
-                            <label className="form-label">Email Address</label>
-                            <input className="form-input" value={user?.email || ''} readOnly style={{ background: 'var(--bg-subtle)', cursor: 'not-allowed' }} />
-                        </div>
-                    </div>
-                </div>
-
-                {/* Theme Settings */}
-                <div className="card" style={{ padding: 24 }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Monitor size={18} color="#6366f1" /> Display Theme
-                    </h3>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: 20 }}>
-                        Choose how New Career Point Dashboard looks for you.
-                    </p>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-                        {[
-                            { id: 'light', icon: Sun, label: 'Light' },
-                            { id: 'dark', icon: Moon, label: 'Dark' },
-                            { id: 'system', icon: Settings, label: 'System' },
-                        ].map((t) => (
-                            <button
-                                key={t.id}
-                                onClick={() => setTheme(t.id as any)}
-                                style={{
-                                    padding: '16px 12px', border: `2px solid ${theme === t.id ? '#6366f1' : 'var(--border)'}`,
-                                    borderRadius: 12, background: theme === t.id ? 'rgba(99,102,241,0.06)' : 'var(--bg-surface)',
-                                    cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
-                                    transition: 'all 0.2s',
-                                }}
-                            >
-                                <t.icon size={20} color={theme === t.id ? '#6366f1' : 'var(--text-muted)'} />
-                                <span style={{ fontSize: '0.75rem', fontWeight: 600, color: theme === t.id ? '#6366f1' : 'var(--text-secondary)' }}>
-                                    {t.label}
-                                </span>
-                            </button>
-                        ))}
-                    </div>
-                </div>
-
-                {/* Preferences */}
-                <div className="card" style={{ padding: 24 }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Bell size={18} color="#6366f1" /> Preferences
-                    </h3>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                        <div>
-                            <div style={{ fontSize: '0.875rem', fontWeight: 600 }}>Email Notifications</div>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Get reports via email weekly.</div>
-                        </div>
-                        <button
-                            onClick={() => setNotifications(!notifications)}
-                            style={{
-                                width: 38, height: 20, borderRadius: 20, background: notifications ? '#6366f1' : 'var(--bg-muted)',
-                                position: 'relative', border: 'none', cursor: 'pointer', transition: 'background 0.2s',
-                            }}
-                        >
-                            <div style={{
-                                position: 'absolute', top: 3, left: notifications ? 21 : 3,
-                                width: 14, height: 14, borderRadius: '50%', background: '#fff',
-                                transition: 'left 0.2s',
-                            }} />
-                        </button>
-                    </div>
-                </div>
-
-                {/* Reporting Configuration */}
-                <ReportingSettings />
-
-                {/* Data & Security */}
-                <div className="card" style={{ padding: 24 }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Shield size={18} color="#6366f1" /> Security
-                    </h3>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: 20 }}>
-                        Update your account password.
-                    </p>
-                    <ChangePasswordForm />
-                </div>
-            </div>
-        </div>
-    );
+function getApiErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object' && 'response' in err) {
+    const resp = (err as { response?: { data?: { error?: string; message?: string } } }).response;
+    if (resp?.data?.error) return resp.data.error;
+    if (resp?.data?.message) return resp.data.message;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
-import apiClient from '../../api/client';
-import toast from 'react-hot-toast';
-import { Mail, Save } from 'lucide-react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+export function SettingsPage() {
+  const { theme, setTheme } = useThemeStore();
+  const user = useAuthStore((s) => s.user);
+  const setTopBar = useTopBarStore((s) => s.setConfig);
+  const resetTopBar = useTopBarStore((s) => s.reset);
+
+  const [notifications, setNotifications] = useState(true);
+
+  useEffect(() => {
+    setTopBar({
+      title: 'Settings',
+      subtitle: 'Manage account profile, display appearance, report delivery, and password',
+    });
+  }, [setTopBar]);
+
+  useEffect(() => {
+    return () => resetTopBar();
+  }, [resetTopBar]);
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        {/* Profile Information */}
+        <M3Card variant="elevated" className="p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+              <UserIcon className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-on-surface">Profile Information</h3>
+              <p className="text-xs text-on-surface-variant">Your active staff credentials</p>
+            </div>
+          </div>
+
+          <div className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                Full Name
+              </label>
+              <input
+                value={user?.name || ''}
+                readOnly
+                className="w-full h-10 px-3.5 rounded-xl bg-surface-container-low border border-outline-variant/60 text-sm font-medium text-on-surface cursor-not-allowed"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                Email Address
+              </label>
+              <input
+                value={user?.email || ''}
+                readOnly
+                className="w-full h-10 px-3.5 rounded-xl bg-surface-container-low border border-outline-variant/60 text-sm font-medium text-on-surface cursor-not-allowed"
+              />
+            </div>
+          </div>
+        </M3Card>
+
+        {/* Display Theme */}
+        <M3Card variant="elevated" className="p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+              <Monitor className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-on-surface">Display Theme</h3>
+              <p className="text-xs text-on-surface-variant">
+                Choose how the Finance Suite appears on this device
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            {(
+              [
+                { id: 'light', icon: Sun, label: 'Light Mode', desc: 'Clean bright workspace' },
+                { id: 'dark', icon: Moon, label: 'Dark Mode', desc: 'Low-glare dark surfaces' },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const selected = theme === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTheme(opt.id)}
+                  className={`relative p-4 rounded-2xl border text-left flex flex-col gap-2 transition-all cursor-pointer ${
+                    selected
+                      ? 'bg-primary-container/45 border-primary ring-1 ring-primary/25'
+                      : 'bg-surface-container-low/70 border-outline-variant/70 hover:bg-surface-container'
+                  }`}
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                        selected
+                          ? 'bg-primary text-on-primary'
+                          : 'bg-surface-container-high text-on-surface-variant'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    {selected && (
+                      <span className="w-5 h-5 rounded-full bg-primary text-on-primary flex items-center justify-center">
+                        <Check className="w-3 h-3" strokeWidth={2.5} />
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <div className={`text-sm font-bold ${selected ? 'text-primary' : 'text-on-surface'}`}>
+                      {opt.label}
+                    </div>
+                    <div className="text-[11px] text-on-surface-variant">{opt.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </M3Card>
+
+        {/* Reporting Configuration */}
+        <ReportingSettings />
+
+        {/* Security / Change Password */}
+        <M3Card variant="elevated" className="p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-on-surface">Security</h3>
+              <p className="text-xs text-on-surface-variant">Update your account password</p>
+            </div>
+          </div>
+
+          <ChangePasswordForm />
+        </M3Card>
+
+        {/* Preferences */}
+        <M3Card variant="elevated" className="p-5 sm:p-6 space-y-3 lg:col-span-2">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div className="flex-1">
+              <h3 className="text-base font-bold text-on-surface">Preferences</h3>
+              <p className="text-xs text-on-surface-variant">Notification and alert settings</p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-surface-container-low">
+            <div>
+              <div className="text-sm font-semibold text-on-surface">Email Notifications</div>
+              <div className="text-xs text-on-surface-variant">
+                Receive weekly financial summaries and activity digests.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={notifications}
+              aria-label="Toggle email notifications"
+              onClick={() => setNotifications((prev) => !prev)}
+              className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                notifications
+                  ? 'bg-primary'
+                  : 'bg-surface-container-highest border border-outline-variant'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-surface-container-lowest shadow-xs transition-transform ${
+                  notifications ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </M3Card>
+      </div>
+    </div>
+  );
+}
 
 function ReportingSettings() {
-    const { data: settingRes, isLoading } = useQuery({
-        queryKey: ['setting', 'DAILY_REPORT_EMAIL'],
-        queryFn: () => apiClient.get('/settings/DAILY_REPORT_EMAIL'),
-    });
+  const { data: settingRes, isLoading } = useQuery({
+    queryKey: ['setting', 'DAILY_REPORT_EMAIL'],
+    queryFn: () => apiClient.get<ApiResponse<{ value: string }>>('/settings/DAILY_REPORT_EMAIL'),
+  });
 
-    const [localEmail, setLocalEmail] = useState('');
+  const remoteEmail = settingRes?.data?.data?.value ?? '';
+  const [draftEmail, setDraftEmail] = useState<string | null>(null);
+  const localEmail = draftEmail ?? remoteEmail;
 
-    // Sync local state when data is loaded
-    useEffect(() => {
-        if (settingRes?.data?.data?.value) {
-            setLocalEmail(settingRes.data.data.value);
-        }
-    }, [settingRes]);
+  const mutation = useMutation({
+    mutationFn: (val: string) =>
+      apiClient.post('/settings', { key: 'DAILY_REPORT_EMAIL', value: val }),
+    onSuccess: () => toast.success('Report email updated'),
+    onError: () => toast.error('Failed to update email'),
+  });
 
-    const mutation = useMutation({
-        mutationFn: (val: string) => apiClient.post('/settings', { key: 'DAILY_REPORT_EMAIL', value: val }),
-        onSuccess: () => toast.success('Report email updated'),
-        onError: () => toast.error('Failed to update email'),
-    });
-
-    return (
-        <div className="card" style={{ padding: 24 }}>
-            <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Mail size={18} color="#6366f1" /> Reporting Configuration
-            </h3>
-            <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: 20 }}>
-                Set the email address where the 7:00 PM financial reports will be sent.
-            </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <div>
-                    <label className="form-label">Report Recipient Email</label>
-                    <input
-                        className="form-input"
-                        placeholder="admin@example.com"
-                        value={localEmail}
-                        onChange={(e) => setLocalEmail(e.target.value)}
-                        disabled={isLoading}
-                    />
-                </div>
-                <button
-                    className="btn-primary"
-                    style={{ width: '100%', gap: 8 }}
-                    onClick={() => mutation.mutate(localEmail)}
-                    disabled={mutation.isPending || !localEmail}
-                >
-                    <Save size={16} /> {mutation.isPending ? 'Saving...' : 'Save Configuration'}
-                </button>
-            </div>
+  return (
+    <M3Card variant="elevated" className="p-5 sm:p-6 space-y-4">
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+          <Mail className="w-5 h-5" />
         </div>
-    );
+        <div>
+          <h3 className="text-base font-bold text-on-surface">Reporting Configuration</h3>
+          <p className="text-xs text-on-surface-variant">
+            Recipient address for scheduled 7:00 PM daily financial reports
+          </p>
+        </div>
+      </div>
+
+      <div className="space-y-3.5">
+        <div>
+          <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+            Report Recipient Email
+          </label>
+          <input
+            type="email"
+            value={localEmail}
+            onChange={(e) => setDraftEmail(e.target.value)}
+            disabled={isLoading}
+            placeholder="admin@institute.com"
+            className="w-full h-10 px-3.5 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15"
+          />
+        </div>
+
+        <M3Button
+          variant="filled"
+          size="md"
+          fullWidth
+          disabled={mutation.isPending || !localEmail.trim()}
+          onClick={() => mutation.mutate(localEmail.trim())}
+        >
+          <Save className="w-4 h-4" />
+          <span>{mutation.isPending ? 'Saving...' : 'Save Configuration'}</span>
+        </M3Button>
+      </div>
+    </M3Card>
+  );
 }
 
 function ChangePasswordForm() {
-    const [oldPass, setOldPass] = useState('');
-    const [newPass, setNewPass] = useState('');
-    const [isPending, setIsPending] = useState(false);
+  const [oldPass, setOldPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [showOld, setShowOld] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [isPending, setIsPending] = useState(false);
 
-    const handleUpdate = async () => {
-        if (!oldPass || !newPass) return toast.error('Fill in all fields');
-        if (newPass.length < 6) return toast.error('New password too short');
+  const handleUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oldPass || !newPass) {
+      toast.error('Please fill in both password fields');
+      return;
+    }
+    if (newPass.length < 6) {
+      toast.error('New password must be at least 6 characters');
+      return;
+    }
 
-        setIsPending(true);
-        try {
-            const { authService: apiAuth } = await import('../../api/services/auth.service');
-            await apiAuth.changePassword({ oldPassword: oldPass, newPassword: newPass });
-            toast.success('Password updated successfully');
-            setOldPass(''); setNewPass('');
-        } catch (err: any) {
-            toast.error(err.response?.data?.error || 'Failed to update password');
-        } finally {
-            setIsPending(false);
-        }
-    };
+    setIsPending(true);
+    try {
+      await authService.changePassword({ oldPassword: oldPass, newPassword: newPass });
+      toast.success('Password updated successfully');
+      setOldPass('');
+      setNewPass('');
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, 'Failed to update password'));
+    } finally {
+      setIsPending(false);
+    }
+  };
 
-    return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-                <label className="form-label" style={{ fontSize: '0.75rem' }}>Current Password</label>
-                <input
-                    type="password" className="form-input"
-                    value={oldPass} onChange={e => setOldPass(e.target.value)}
-                />
-            </div>
-            <div>
-                <label className="form-label" style={{ fontSize: '0.75rem' }}>New Password</label>
-                <input
-                    type="password" className="form-input"
-                    value={newPass} onChange={e => setNewPass(e.target.value)}
-                />
-            </div>
-            <button
-                className="btn-primary" style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
-                onClick={handleUpdate} disabled={isPending}
-            >
-                {isPending ? 'Updating...' : 'Update Password'}
-            </button>
+  return (
+    <form onSubmit={handleUpdate} className="space-y-3.5">
+      <div>
+        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+          Current Password
+        </label>
+        <div className="relative">
+          <input
+            type={showOld ? 'text' : 'password'}
+            value={oldPass}
+            onChange={(e) => setOldPass(e.target.value)}
+            placeholder="Enter current password"
+            className="w-full h-10 pl-3.5 pr-10 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+          />
+          <button
+            type="button"
+            onClick={() => setShowOld((v) => !v)}
+            aria-label={showOld ? 'Hide current password' : 'Show current password'}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-on-surface-variant hover:text-on-surface cursor-pointer"
+          >
+            {showOld ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
         </div>
-    );
-}
+      </div>
 
+      <div>
+        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+          New Password
+        </label>
+        <div className="relative">
+          <input
+            type={showNew ? 'text' : 'password'}
+            value={newPass}
+            onChange={(e) => setNewPass(e.target.value)}
+            placeholder="Minimum 6 characters"
+            className="w-full h-10 pl-3.5 pr-10 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+          />
+          <button
+            type="button"
+            onClick={() => setShowNew((v) => !v)}
+            aria-label={showNew ? 'Hide new password' : 'Show new password'}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-on-surface-variant hover:text-on-surface cursor-pointer"
+          >
+            {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      <M3Button type="submit" variant="filled" size="md" fullWidth disabled={isPending}>
+        {isPending ? 'Updating Password...' : 'Update Password'}
+      </M3Button>
+    </form>
+  );
+}

@@ -1,995 +1,1330 @@
-import { useState } from 'react';
-import apiClient from '../../api/client';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { motion, AnimatePresence } from 'framer-motion';
-import { BookOpen, Tag, Search, X, ChevronLeft, ChevronRight, ArrowRightLeft } from 'lucide-react';
-import { usePermission } from '../../hooks/usePermission';
-import { enrollmentService } from '../../api/services/enrollment.service';
-import { studentsService } from '../../api/services/students.service';
-import { classesService } from '../../api/services/classes.service';
-import { useDebounce } from '../../hooks/useDebounce';
-import { formatCurrency } from '../../utils/currency';
-import { format } from 'date-fns';
-import { TruncatedText } from '../../components/ui/TruncatedText';
-import toast from 'react-hot-toast';
-import type { Enrollment, Student, AcademicClass, ClassTemplate } from '../../types';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-
-const CURRENT_YEAR = `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`;
+import { format } from 'date-fns';
+import toast from 'react-hot-toast';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRightLeft,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  Plus,
+  Search,
+  Tag,
+  User,
+  X,
+} from 'lucide-react';
+import { M3BottomSheet, M3Button, M3Card } from '../../components/m3/M3Components';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { TruncatedText } from '../../components/ui/TruncatedText';
+import { useTopBarStore } from '../../store/topBarStore';
+import { usePermission } from '../../hooks/usePermission';
+import { useDebounce } from '../../hooks/useDebounce';
+import { enrollmentService } from '../../api/services/enrollment.service';
+import { studentsService } from '../../api/services/students.service';
+import { classesService } from '../../api/services/classes.service';
+import { formatCurrency } from '../../utils/currency';
+import type {
+  AcademicClass,
+  ClassTemplate,
+  ConcessionType,
+  Enrollment,
+  EnrollmentStatus,
+  Student,
+} from '../../types';
 
 const concessionSchema = z.object({
-    concessionType: z.enum(['PERCENTAGE', 'FLAT'] as const),
-    concessionValue: z.number().positive('Value must be positive'),
-    reason: z.string().optional(),
+  concessionType: z.enum(['PERCENTAGE', 'FLAT'] as const),
+  concessionValue: z.number().positive('Value must be positive'),
+  reason: z.string().max(300).optional(),
 });
 type ConcessionForm = z.infer<typeof concessionSchema>;
 
-const STATUS_STYLE: Record<string, { bg: string; color: string }> = {
-    ONGOING: { bg: 'rgba(16,185,129,0.1)', color: '#10b981' },
-    COMPLETED: { bg: 'var(--accent-light)', color: 'var(--accent)' },
-    CANCELLED: { bg: 'rgba(239,68,68,0.1)', color: '#ef4444' },
+type EnrollmentWithBalance = Enrollment & { outstandingBalance?: number };
+
+const STATUS_BADGE: Record<EnrollmentStatus, { label: string; cls: string }> = {
+  ONGOING: {
+    label: 'Ongoing',
+    cls: 'bg-tertiary-container text-on-tertiary-container',
+  },
+  COMPLETED: {
+    label: 'Completed',
+    cls: 'bg-primary-container text-on-primary-container',
+  },
+  CANCELLED: {
+    label: 'Cancelled',
+    cls: 'bg-error-container text-on-error-container',
+  },
 };
 
+function safeFormatDate(dateStr?: string | null): string {
+  if (!dateStr) return '—';
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return format(parsed, 'dd MMM yyyy');
+}
+
+function resolveStudent(studentRef: Student | string | null | undefined): Student | null {
+  if (!studentRef || typeof studentRef === 'string') return null;
+  return studentRef;
+}
+
+function resolveClass(classRef: AcademicClass | string | null | undefined): AcademicClass | null {
+  if (!classRef || typeof classRef === 'string') return null;
+  return classRef;
+}
+
+function formatClassLabel(classRef: AcademicClass | string | null | undefined, fallbackId?: string): string {
+  const cls = resolveClass(classRef);
+  if (!cls) {
+    return fallbackId ? `Enrollment #${fallbackId.slice(-6)}` : '—';
+  }
+  const tpl = typeof cls.templateId === 'object' ? (cls.templateId as ClassTemplate) : null;
+  if (tpl) {
+    return `Class ${tpl.grade}${tpl.stream ? ` · ${tpl.stream}` : ''}${tpl.board ? ` (${tpl.board})` : ''} — Sec ${cls.section}`;
+  }
+  return `Class ID: ${cls._id.slice(-6)} — Sec ${cls.section}`;
+}
+
+function getApiErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object' && 'response' in err) {
+    const resp = (err as { response?: { data?: { error?: string; message?: string } } }).response;
+    if (resp?.data?.error) return resp.data.error;
+    if (resp?.data?.message) return resp.data.message;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+const DEFAULT_ACADEMIC_YEAR = `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`;
+const LEDGER_LIMIT = 10;
+
 export function EnrollmentsPage() {
-    const qc = useQueryClient();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const setTopBar = useTopBarStore((s) => s.setConfig);
+  const resetTopBar = useTopBarStore((s) => s.reset);
 
-    // Helper for safe date formatting
-    const safeFormatDate = (date: any, formatStr: string = 'dd MMM yyyy') => {
-        try {
-            if (!date) return 'N/A';
-            const d = new Date(date);
-            if (isNaN(d.getTime())) return 'N/A';
-            return format(d, formatStr);
-        } catch (e) {
-            return 'N/A';
-        }
-    };
+  const [currentEnrollment, setCurrentEnrollment] = useState<EnrollmentWithBalance | null>(null);
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const dLedgerSearch = useDebounce(ledgerSearch, 300);
+  const [ledgerSkip, setLedgerSkip] = useState(0);
 
-    // Ledger / All Enrollments state
-    const [currentEnrollment, setCurrentEnrollment] = useState<(Enrollment & { outstandingBalance?: number }) | null>(null);
+  // Modals
+  const [showEnrollForm, setShowEnrollForm] = useState(false);
+  const [showConcessionForm, setShowConcessionForm] = useState(false);
+  const [showTransferModal, setShowTransferModal] = useState(false);
 
-    // Helper for numeric inputs with react-hook-form
-    const registerNumeric = (name: any, setValue: any) => ({
-        onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
-            const raw = e.target.value.replace(/[^0-9.]/g, '');
-            const parts = raw.split('.');
-            const cleaned = parts.length > 2 ? parts[0] + '.' + parts.slice(1).join('') : raw;
-            setValue(name, parseFloat(cleaned) || 0);
-        }
-    });
+  // New enrollment state
+  const [studentSearch, setStudentSearch] = useState('');
+  const dStudentSearch = useDebounce(studentSearch, 300);
+  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
+  const [enrollYear, setEnrollYear] = useState(DEFAULT_ACADEMIC_YEAR);
+  const [selectedClass, setSelectedClass] = useState<AcademicClass | null>(null);
 
-    const [showConcessionForm, setShowConcessionForm] = useState(false);
-    const [showTransferModal, setShowTransferModal] = useState(false);
-    const [transferTargetClassId, setTransferTargetClassId] = useState('');
-    const [transferReason, setTransferReason] = useState('');
-    const [transferConcessionType, setTransferConcessionType] = useState<'NONE' | 'PERCENTAGE' | 'FLAT'>('NONE');
-    const [transferConcessionValue, setTransferConcessionValue] = useState<string>('0');
-    const [changeConcession, setChangeConcession] = useState(false);
+  // Transfer state
+  const [transferTargetClassId, setTransferTargetClassId] = useState('');
+  const [transferReason, setTransferReason] = useState('');
+  const [changeConcession, setChangeConcession] = useState(false);
+  const [transferConcessionType, setTransferConcessionType] = useState<ConcessionType>('NONE');
+  const [transferConcessionValue, setTransferConcessionValue] = useState('0');
 
-    // Ledger / All Enrollments state
-    const [ledgerSkip, setLedgerSkip] = useState(0);
-    const LEDGER_LIMIT = 10;
-    const [ledgerSearch, setLedgerSearch] = useState('');
-    const [program] = useState('');
-    const dLedgerSearch = useDebounce(ledgerSearch, 400);
+  const canCreate = usePermission('CREATE_ENROLLMENT');
+  const canConcession = usePermission('APPLY_CONCESSION');
+  const canTransfer = usePermission('TRANSFER_ENROLLMENT');
 
-    // New Enrollment form state  
-    const [showEnrollForm, setShowEnrollForm] = useState(false);
-    const [studentSearch, setStudentSearch] = useState('');
-    const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
-    const [enrollYear, setEnrollYear] = useState(CURRENT_YEAR);
-    const [selectedClass, setSelectedClass] = useState<AcademicClass | null>(null);
-    const dStudentSearch = useDebounce(studentSearch, 400);
+  const { data: studentsRes, isFetching: sLoading } = useQuery({
+    queryKey: ['enroll-student-search', dStudentSearch],
+    queryFn: () => studentsService.list({ search: dStudentSearch, limit: 8 }),
+    enabled: dStudentSearch.length >= 2 && showEnrollForm && !selectedStudent,
+  });
 
-    const canCreate = usePermission('CREATE_ENROLLMENT');
-    const canConcession = usePermission('APPLY_CONCESSION');
-    const canTransfer = usePermission('TRANSFER_ENROLLMENT');
+  const { data: ledgerStudentsRes, isFetching: ledgerSearchLoading } = useQuery({
+    queryKey: ['ledger-student-search', dLedgerSearch],
+    queryFn: () => studentsService.list({ search: dLedgerSearch, limit: 5 }),
+    enabled: dLedgerSearch.length >= 2 && !currentEnrollment,
+  });
 
-    // Student search results
-    // Student search results for new enrollment
-    const { data: studentsRes, isLoading: sLoading } = useQuery({
-        queryKey: ['enroll-student-search', dStudentSearch],
-        queryFn: () => studentsService.list({ search: dStudentSearch, limit: 8 }),
-        enabled: dStudentSearch.length >= 2 && showEnrollForm && !selectedStudent,
-    });
+  const { data: classesRes } = useQuery({
+    queryKey: ['academic-classes', enrollYear],
+    queryFn: () => classesService.listClasses(enrollYear),
+    enabled: showEnrollForm && Boolean(selectedStudent) && enrollYear.length >= 6,
+  });
 
-    // Ledger student search
-    const { data: ledgerStudentsRes } = useQuery({
-        queryKey: ['ledger-student-search', dLedgerSearch],
-        queryFn: () => studentsService.list({ search: dLedgerSearch, limit: 5 }),
-        enabled: dLedgerSearch.length >= 2,
-    });
+  const { data: allEnrollmentsRes, isLoading: allEnrollmentsLoading } = useQuery({
+    queryKey: ['all-enrollments', ledgerSkip],
+    queryFn: () => enrollmentService.list({ limit: LEDGER_LIMIT, skip: ledgerSkip }),
+  });
 
-    // Classes by year (for dropdown after student selected)
-    const { data: classesRes } = useQuery({
-        queryKey: ['classes-for-enroll', enrollYear],
-        queryFn: () => classesService.listClasses(enrollYear),
-        enabled: showEnrollForm && !!selectedStudent && enrollYear.length >= 6,
-    });
+  const { data: transferClassesRes } = useQuery({
+    queryKey: ['academic-classes', currentEnrollment?.academicYear],
+    queryFn: () => classesService.listClasses(currentEnrollment!.academicYear),
+    enabled: Boolean(currentEnrollment) && showTransferModal,
+  });
 
-    // All Enrollments / Ledger list
-    const { data: allEnrollmentsRes, isLoading: ledgerLoading } = useQuery({
-        queryKey: ['all-enrollments', ledgerSkip, program],
-        queryFn: () => enrollmentService.list({ limit: LEDGER_LIMIT, skip: ledgerSkip, program: program || undefined }),
-    });
+  const currentStudentId =
+    resolveStudent(currentEnrollment?.studentId)?._id ??
+    (typeof currentEnrollment?.studentId === 'string' ? currentEnrollment.studentId : undefined);
 
-    const students: Student[] = (studentsRes?.data?.data as any)?.students ?? [];
-    const ledgerStudents: Student[] = (ledgerStudentsRes?.data?.data as any)?.students ?? [];
-    const classes: AcademicClass[] = (classesRes?.data?.data as AcademicClass[] | undefined) ?? [];
-    const allEnrollments: (Enrollment & { outstandingBalance?: number })[] = (allEnrollmentsRes?.data?.data as any) ?? [];
+  const { data: studentEnrollmentsRes } = useQuery({
+    queryKey: ['student-enrollments', currentStudentId],
+    queryFn: () => enrollmentService.getByStudentId(currentStudentId!),
+    enabled: Boolean(currentEnrollment) && Boolean(currentStudentId),
+  });
 
-    // Classes for transfer — same academic year as current enrollment, excluding current class
-    const { data: transferClassesRes } = useQuery({
-        queryKey: ['transfer-classes', currentEnrollment?.academicYear],
-        queryFn: () => classesService.listClasses(currentEnrollment!.academicYear),
-        enabled: !!currentEnrollment && showTransferModal,
-    });
-    const transferClasses: AcademicClass[] = ((transferClassesRes?.data?.data as AcademicClass[] | undefined) ?? [])
-        .filter(c => c._id !== (currentEnrollment?.academicClassId as any)?._id && c._id !== (currentEnrollment?.academicClassId as any));
+  const students: Student[] = studentsRes?.data?.data?.students ?? [];
+  const ledgerStudents: Student[] = ledgerStudentsRes?.data?.data?.students ?? [];
+  const classes: AcademicClass[] = classesRes?.data?.data ?? [];
+  const allEnrollments: EnrollmentWithBalance[] = allEnrollmentsRes?.data?.data ?? [];
+  const studentEnrollments: EnrollmentWithBalance[] = studentEnrollmentsRes?.data?.data ?? [];
 
-    const { data: studentEnrollmentsRes } = useQuery({
-        queryKey: ['student-enrollments', (currentEnrollment?.studentId as any)?._id || currentEnrollment?.studentId],
-        queryFn: () => apiClient.get(`/enrollments/student/${(currentEnrollment?.studentId as any)?._id || currentEnrollment?.studentId}`),
-        enabled: !!currentEnrollment,
-    });
-    const studentEnrollments: (Enrollment & { outstandingBalance?: number })[] = studentEnrollmentsRes?.data?.data || [];
+  const currentClassObj = resolveClass(currentEnrollment?.academicClassId);
+  const transferClasses: AcademicClass[] = (transferClassesRes?.data?.data ?? []).filter(
+    (c) => c._id !== currentClassObj?._id
+  );
 
-    const lookupMutation = useMutation({
-        mutationFn: (id: string) => enrollmentService.getById(id),
-        onSuccess: (res) => {
-            const e = res.data?.data;
-            if (e) setCurrentEnrollment(e);
-            else toast.error('Enrollment not found');
-        },
-        onError: () => toast.error('Could not find enrollment. Check the ID.'),
-    });
+  const {
+    register: regConcession,
+    handleSubmit: hsConcession,
+    setValue: setConcessionValue,
+    reset: resetConcession,
+    formState: { errors: cErrors },
+  } = useForm<ConcessionForm>({
+    resolver: zodResolver(concessionSchema),
+    defaultValues: { concessionType: 'PERCENTAGE' },
+  });
 
-    const enrollMutation = useMutation({
-        mutationFn: () => {
-            if (!selectedStudent || !selectedClass) throw new Error('Select a student and class');
-            return enrollmentService.enroll({
-                studentId: selectedStudent._id,
-                academicClassId: selectedClass._id,
-            });
-        },
-        onSuccess: (res) => {
-            const e = res.data?.data;
-            if (e) setCurrentEnrollment(e);
-            toast.success('Student enrolled successfully');
-            setShowEnrollForm(false);
-            setSelectedStudent(null);
-            setSelectedClass(null);
-            setStudentSearch('');
-            qc.invalidateQueries({ queryKey: ['students'] });
-        },
-        onError: (e: any) => toast.error(e?.response?.data?.error ?? 'Enrollment failed'),
-    });
+  const enrollMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedStudent || !selectedClass) {
+        throw new Error('Select a student and class');
+      }
+      return enrollmentService.enroll({
+        studentId: selectedStudent._id,
+        academicClassId: selectedClass._id,
+      });
+    },
+    onSuccess: (res) => {
+      const created = res.data?.data;
+      toast.success('Student enrolled successfully');
+      qc.invalidateQueries({ queryKey: ['all-enrollments'] });
+      qc.invalidateQueries({ queryKey: ['student-enrollments'] });
+      setShowEnrollForm(false);
+      setSelectedStudent(null);
+      setSelectedClass(null);
+      setStudentSearch('');
+      if (created?._id) {
+        enrollmentService
+          .getById(created._id)
+          .then((r) => {
+            if (r.data?.data) setCurrentEnrollment(r.data.data);
+          })
+          .catch(() => {
+            setCurrentEnrollment(created);
+          });
+      }
+    },
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, 'Enrollment failed')),
+  });
 
-    const concessionMutation = useMutation({
-        mutationFn: (d: ConcessionForm) =>
-            enrollmentService.applyConcession(currentEnrollment!._id, d),
-        onSuccess: (res) => {
-            const amount = (res.data?.data as any)?.concessionAmount;
-            toast.success(`Concession of ${formatCurrency(amount)} applied`);
-            lookupMutation.mutate(currentEnrollment!._id);
-            resetConcession();
-            setShowConcessionForm(false);
-        },
-        onError: (e: any) => toast.error(e?.response?.data?.error ?? 'Failed to apply concession'),
-    });
+  const concessionMutation = useMutation({
+    mutationFn: (d: ConcessionForm) => enrollmentService.applyConcession(currentEnrollment!._id, d),
+    onSuccess: () => {
+      toast.success('Concession applied successfully');
+      qc.invalidateQueries({ queryKey: ['all-enrollments'] });
+      qc.invalidateQueries({ queryKey: ['student-enrollments'] });
+      setShowConcessionForm(false);
+      resetConcession();
+      if (currentEnrollment?._id) {
+        enrollmentService.getById(currentEnrollment._id).then((r) => {
+          if (r.data?.data) setCurrentEnrollment(r.data.data);
+        });
+      }
+    },
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, 'Failed to apply concession')),
+  });
 
-    const transferMutation = useMutation({
-        mutationFn: () => {
-            return enrollmentService.transfer(currentEnrollment!._id, {
-                targetClassId: transferTargetClassId,
-                reason: transferReason || undefined,
-                concessionType: changeConcession ? transferConcessionType : undefined,
-                concessionValue: changeConcession ? parseFloat(transferConcessionValue) : undefined,
-            });
-        },
-        onSuccess: (res) => {
-            const d = res.data?.data;
-            toast.success(
-                `Transfer successful! ₹${d?.amountCarriedOver?.toLocaleString('en-IN') ?? 0} carried over to new enrollment.`
-            );
-            qc.invalidateQueries({ queryKey: ['all-enrollments'] });
-            setShowTransferModal(false);
-            setTransferTargetClassId('');
-            setTransferReason('');
-            if (d?.newEnrollment) {
-                // Navigate to new enrollment detail
-                enrollmentService.getById(d.newEnrollment._id).then(r => {
-                    if (r.data?.data) setCurrentEnrollment(r.data.data);
-                });
+  const transferMutation = useMutation({
+    mutationFn: () =>
+      enrollmentService.transfer(currentEnrollment!._id, {
+        targetClassId: transferTargetClassId,
+        reason: transferReason.trim() || undefined,
+        ...(changeConcession
+          ? {
+              concessionType: transferConcessionType,
+              concessionValue: transferConcessionType === 'NONE' ? 0 : parseFloat(transferConcessionValue) || 0,
             }
-        },
-        onError: (e: any) => toast.error(e?.response?.data?.error ?? 'Transfer failed'),
-    });
+          : {}),
+      }),
+    onSuccess: (res) => {
+      const newEnr = res.data?.data?.newEnrollment;
+      toast.success('Course transfer completed');
+      qc.invalidateQueries({ queryKey: ['all-enrollments'] });
+      qc.invalidateQueries({ queryKey: ['student-enrollments'] });
+      setShowTransferModal(false);
+      setTransferTargetClassId('');
+      setTransferReason('');
+      setChangeConcession(false);
+      if (newEnr?._id) {
+        enrollmentService.getById(newEnr._id).then((r) => {
+          if (r.data?.data) setCurrentEnrollment(r.data.data);
+        });
+      }
+    },
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, 'Transfer failed')),
+  });
 
-    const { register: regConcession, handleSubmit: hsConcession, formState: { errors: cErrors }, reset: resetConcession, setValue: setConcessionValue } = useForm<ConcessionForm>({
-        resolver: zodResolver(concessionSchema),
-        defaultValues: { concessionType: 'PERCENTAGE' },
-    });
+  const openStudentLookup = async (student: Student) => {
+    try {
+      const res = await enrollmentService.getByStudentId(student._id);
+      const list = res.data?.data ?? [];
+      if (list.length === 0) {
+        toast.error('No enrollments found for this student');
+        return;
+      }
+      const ongoing = list.find((en) => en.status === 'ONGOING') ?? list[0];
+      setCurrentEnrollment(ongoing);
+      setLedgerSearch('');
+    } catch {
+      toast.error('Failed to load student enrollments');
+    }
+  };
 
-    const templateLabel = (cls: AcademicClass) => {
-        const t = typeof cls.templateId === 'object' ? cls.templateId as ClassTemplate : null;
-        if (t) return `Class ${t.grade}${t.stream ? ` – ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''} — Section ${cls.section}`;
-        return `Class ID: ${cls._id} — Section ${cls.section}`;
-    };
-
-    return (
-        <div>
-            {/* Main Content Area */}
-            {!currentEnrollment && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-                    <div className="card" style={{ padding: 20 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                            <h3 style={{ fontSize: '1.25rem', fontWeight: 700 }}>Full Ledger & Enrollments</h3>
-                            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                                {/* <select
-                                    value={program}
-                                    onChange={(e) => { setProgram(e.target.value); setLedgerSkip(0); }}
-                                    className="form-select"
-                                    style={{ width: 140 }}
-                                >
-                                    <option value="">All Programs</option>
-                                    {categories.map((c: any) => (
-                                        <option key={c._id} value={c.name}>{c.name}</option>
-                                    ))}
-                                    <option value="Other">Other</option>
-                                </select> */}
-                                <div style={{ position: 'relative', width: 300 }}>
-                                    <Search size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                                    <input
-                                        value={ledgerSearch}
-                                        onChange={e => setLedgerSearch(e.target.value)}
-                                        className="form-input"
-                                        placeholder="Search student to view ledger..."
-                                        style={{ paddingLeft: 36 }}
-                                    />
-                                    {dLedgerSearch.length >= 2 && ledgerStudents.length > 0 && (
-                                        <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 10, background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8, marginTop: 4, boxShadow: '0 4px 20px rgba(0,0,0,0.1)', overflow: 'hidden' }}>
-                                            {ledgerStudents.map(s => (
-                                                <button
-                                                    key={s._id}
-                                                    style={{ width: '100%', padding: '12px 16px', border: 'none', borderBottom: '1px solid var(--border)', background: 'transparent', textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 4 }}
-                                                    onClick={() => {
-                                                        apiClient.get(`/enrollments/student/${s._id}`).then((res: any) => {
-                                                            const enrs = (res.data?.data || []) as Enrollment[];
-                                                            const activeEnr = enrs.find(e => e.status === 'ONGOING') || enrs[0];
-                                                            if (activeEnr) {
-                                                                setCurrentEnrollment(activeEnr);
-                                                            } else {
-                                                                toast.error('No enrollments found for student');
-                                                            }
-                                                            setLedgerSearch('');
-                                                        });
-                                                    }}
-                                                    onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-subtle)'}
-                                                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
-                                                >
-                                                    <div style={{ fontWeight: 600 }}>{s.firstName} {s.lastName}</div>
-                                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{s.admissionNumber} · {s.phone}</div>
-                                                </button>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-                                {canCreate && (
-                                    <button 
-                                        className="btn-primary" 
-                                        onClick={() => { setShowEnrollForm(true); setSelectedStudent(null); setSelectedClass(null); setStudentSearch(''); }}
-                                        style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                                    >
-                                        <BookOpen size={15} /> New Enrollment
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Enrollments List */}
-                        <div className="desktop-only">
-                            <div className="table-container">
-                                <table className="data-table compact-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Student</th>
-                                            <th>Year / Class</th>
-                                            <th style={{ textAlign: 'right' }}>Total Fee</th>
-                                            <th style={{ textAlign: 'right' }}>Outstanding</th>
-                                            <th>Status</th>
-                                            <th style={{ textAlign: 'center' }}>Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {ledgerLoading ? (
-                                            <tr><td colSpan={7} style={{ textAlign: 'center', padding: 24 }}>Loading ledger...</td></tr>
-                                        ) : allEnrollments.length === 0 ? (
-                                            <tr><td colSpan={7} style={{ textAlign: 'center', padding: 24, color: 'var(--text-muted)' }}>No enrollments found.</td></tr>
-                                        ) : (
-                                            allEnrollments.map(e => {
-                                                const student = e.studentId as unknown as Student;
-                                                const academicClass = e.academicClassId as unknown as AcademicClass;
-                                                const template = (academicClass?.templateId as unknown as ClassTemplate);
-                                                return (
-                                                    <tr key={e._id}>
-
-                                                        <td>
-                                                            <div style={{ fontWeight: 600 }}>
-                                                                <TruncatedText text={`${student?.firstName} ${student?.lastName}`} maxWidth="150px" modalTitle="Student Name" />
-                                                            </div>
-                                                        </td>
-                                                        <td>
-                                                            <div style={{ fontSize: '0.8125rem' }}>{template ? `Class ${template.grade}${template.board ? ` (${template.board})` : ''}` : 'Unknown Class'}</div>
-                                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                                                {e.academicYear}
-                                                            </div>
-                                                        </td>
-                                                        <td className="financial-value">{formatCurrency(e.netFee)}</td>
-                                                        <td className="financial-value" style={{ color: (e.outstandingBalance ?? 0) > 0 ? '#ef4444' : '#10b981' }}>
-                                                            {formatCurrency(e.outstandingBalance ?? 0)}
-                                                        </td>
-                                                        <td>
-                                                            <span style={{
-                                                                padding: '2px 8px', borderRadius: 99, fontSize: '0.75rem', fontWeight: 600,
-                                                                ...STATUS_STYLE[e.status],
-                                                            }}>
-                                                                {e.status}
-                                                            </span>
-                                                        </td>
-                                                        <td style={{ textAlign: 'center' }}>
-                                                            <button className="btn-secondary" style={{ padding: '4px 12px', fontSize: '0.75rem' }} onClick={() => setCurrentEnrollment(e)}>
-                                                                View Details
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                );
-                                            })
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        {/* Mobile Cards for Enrollments */}
-                        {!ledgerLoading && allEnrollments.length > 0 && (
-                            <div className="mobile-only">
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                                    {allEnrollments.map(e => {
-                                        const student = e.studentId as unknown as Student;
-                                        const academicClass = e.academicClassId as unknown as AcademicClass;
-                                        const template = (academicClass?.templateId as unknown as ClassTemplate);
-                                        return (
-                                            <div key={e._id} className="card" style={{ padding: 16, border: '1px solid var(--border)' }} onClick={() => setCurrentEnrollment(e)}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
-                                                    <div>
-                                                        <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{student?.firstName} {student?.lastName}</div>
-                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 2 }}>{template ? `Class ${template.grade}${template.board ? ` (${template.board})` : ''}` : 'Unknown Class'}</div>
-                                                    </div>
-                                                    <span style={{
-                                                        padding: '2px 8px', borderRadius: 99, fontSize: '0.7rem', fontWeight: 700,
-                                                        ...STATUS_STYLE[e.status],
-                                                    }}>
-                                                        {e.status}
-                                                    </span>
-                                                </div>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', marginBottom: 6 }}>
-                                                    <span style={{ color: 'var(--text-muted)' }}>Year</span>
-                                                    <span style={{ fontWeight: 600 }}>{e.academicYear}</span>
-                                                </div>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', marginBottom: 6 }}>
-                                                    <span style={{ color: 'var(--text-muted)' }}>Net Fee</span>
-                                                    <span style={{ fontWeight: 600 }}>{formatCurrency(e.netFee)}</span>
-                                                </div>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem' }}>
-                                                    <span style={{ color: 'var(--text-muted)' }}>Outstanding</span>
-                                                    <span style={{ fontWeight: 700, color: (e.outstandingBalance ?? 0) > 0 ? '#ef4444' : '#10b981' }}>{formatCurrency(e.outstandingBalance ?? 0)}</span>
-                                                </div>
-                                                <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', textAlign: 'center', fontSize: '0.75rem', fontWeight: 600, color: 'var(--accent)' }}>
-                                                    TAP TO VIEW FULL LEDGER
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Pagination */}
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', marginTop: 16, gap: 8 }}>
-                            <button className="btn-secondary" onClick={() => setLedgerSkip(s => Math.max(0, s - LEDGER_LIMIT))} disabled={ledgerSkip === 0} style={{ padding: '6px 12px' }}>
-                                <ChevronLeft size={14} />
-                            </button>
-                            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-muted)' }}>Page {Math.floor(ledgerSkip / LEDGER_LIMIT) + 1}</span>
-                            <button className="btn-secondary" onClick={() => setLedgerSkip(s => s + LEDGER_LIMIT)} disabled={allEnrollments.length < LEDGER_LIMIT} style={{ padding: '6px 12px' }}>
-                                <ChevronRight size={14} />
-                            </button>
-                        </div>
-                    </div>
-                </div>
+  useEffect(() => {
+    if (currentEnrollment) {
+      setTopBar({
+        title: 'Enrollment Details',
+        subtitle: `${formatClassLabel(currentEnrollment.academicClassId, currentEnrollment._id)} · ${currentEnrollment.academicYear}`,
+        actions: (
+          <div className="flex items-center gap-2">
+            <M3Button variant="outlined" size="sm" onClick={() => setCurrentEnrollment(null)}>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>All Enrollments</span>
+            </M3Button>
+            {canTransfer && currentEnrollment.status === 'ONGOING' && (
+              <M3Button
+                variant="tonal"
+                size="sm"
+                onClick={() => {
+                  setShowTransferModal(true);
+                  setTransferTargetClassId('');
+                  setTransferReason('');
+                  setTransferConcessionType(currentEnrollment.concessionType || 'NONE');
+                  setTransferConcessionValue(String(currentEnrollment.concessionValue || 0));
+                  setChangeConcession(false);
+                }}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Transfer</span>
+              </M3Button>
             )}
+          </div>
+        ),
+      });
+    } else {
+      setTopBar({
+        title: 'Enrollments',
+        subtitle: 'Manage class placements, fee concessions, and course transfers',
+        actions: canCreate ? (
+          <M3Button variant="filled" size="sm" onClick={() => setShowEnrollForm(true)}>
+            <Plus className="w-4 h-4" />
+            <span>New Enrollment</span>
+          </M3Button>
+        ) : undefined,
+      });
+    }
+  }, [setTopBar, currentEnrollment, canCreate, canTransfer]);
 
-            {/* Enrollment Detail */}
-            {currentEnrollment && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                    <div className="card" style={{ padding: 24, marginBottom: 20 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
-                            <div>
-                                <h3 style={{ fontSize: '1rem', fontWeight: 700 }}>Enrollment Details</h3>
-                                <div style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-primary)', marginTop: 4 }}>
-                                    {templateLabel(currentEnrollment.academicClassId as any)}
-                                </div>
-                                <code style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>ID: {currentEnrollment._id}</code>
+  useEffect(() => {
+    return () => resetTopBar();
+  }, [resetTopBar]);
+
+  const detailStudent = resolveStudent(currentEnrollment?.studentId);
+  const detailStatus = currentEnrollment ? STATUS_BADGE[currentEnrollment.status] : STATUS_BADGE.ONGOING;
+  const detailPaid = currentEnrollment
+    ? currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0)
+    : 0;
+
+  return (
+    <div className="space-y-4">
+      {!currentEnrollment ? (
+        <>
+          {/* Student Search Toolbar */}
+          <M3Card variant="outlined" className="p-3.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                placeholder="Search student by name or admission number to jump to their enrollment..."
+                className="w-full h-10 pl-10 pr-9 rounded-full bg-surface-container border border-outline-variant/60 text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-all"
+              />
+              {ledgerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setLedgerSearch('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-on-surface-variant hover:bg-surface-container-high cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {dLedgerSearch.length >= 2 && (
+                <div className="absolute left-0 right-0 top-full mt-2 z-20 rounded-2xl bg-surface-container-lowest border border-outline-variant shadow-lg overflow-hidden">
+                  {ledgerSearchLoading ? (
+                    <div className="p-4 text-center text-xs text-on-surface-variant">
+                      Searching students...
+                    </div>
+                  ) : ledgerStudents.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-on-surface-variant">
+                      No matching students found
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-outline-variant/50">
+                      {ledgerStudents.map((s) => (
+                        <button
+                          key={s._id}
+                          type="button"
+                          onClick={() => openStudentLookup(s)}
+                          className="w-full px-4 py-3 text-left flex items-center gap-3 hover:bg-surface-container transition-colors cursor-pointer"
+                        >
+                          <div className="w-8 h-8 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-xs shrink-0">
+                            {s.firstName.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-semibold text-on-surface truncate">
+                              {s.firstName} {s.lastName}
                             </div>
-                            <span style={{
-                                padding: '4px 12px', borderRadius: 99, fontSize: '0.8125rem', fontWeight: 700,
-                                ...STATUS_STYLE[currentEnrollment.status],
-                            }}>
-                                {currentEnrollment.status}
-                            </span>
-                        </div>
-
-                        <div style={{ padding: 16, background: 'var(--bg-subtle)', borderRadius: 12, marginBottom: 24 }}>
-                            <h4 style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Student Information</h4>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, fontSize: '0.875rem' }}>
-                                <div><span style={{ color: 'var(--text-muted)' }}>Name:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.firstName} {(currentEnrollment.studentId as unknown as Student)?.lastName}</strong></div>
-                                <div><span style={{ color: 'var(--text-muted)' }}>Phone:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.phone}</strong></div>
-                                <div><span style={{ color: 'var(--text-muted)' }}>Father:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.fatherName}</strong></div>
-                                <div><span style={{ color: 'var(--text-muted)' }}>Mother:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.motherName}</strong></div>
-                                <div><span style={{ color: 'var(--text-muted)' }}>Admission No:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.admissionNumber}</strong></div>
-                                {(currentEnrollment.studentId as unknown as Student)?.address?.city && (
-                                    <div><span style={{ color: 'var(--text-muted)' }}>City:</span> <strong style={{ marginLeft: 4 }}>{(currentEnrollment.studentId as unknown as Student)?.address?.city}</strong></div>
-                                )}
+                            <div className="text-xs text-on-surface-variant font-mono">
+                              {s.admissionNumber} · {s.phone}
                             </div>
-                        </div>
-
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginBottom: 20 }}>
-                            {[
-                                { label: 'Original Fee', value: formatCurrency(currentEnrollment.totalFee), color: 'var(--text-muted)' },
-                                {
-                                    label: 'Concession / Discount',
-                                    value: `- ${formatCurrency(currentEnrollment.totalFee - currentEnrollment.netFee)}`,
-                                    color: '#f59e0b'
-                                },
-                                { label: 'Final Net Payable', value: formatCurrency(currentEnrollment.netFee), color: 'var(--accent)' },
-                                {
-                                    label: 'Total Paid',
-                                    value: formatCurrency(currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0)),
-                                    color: '#10b981'
-                                },
-                                { label: 'Balance Outstanding', value: formatCurrency(currentEnrollment.outstandingBalance ?? 0), color: '#ef4444' },
-                            ].map(r => (
-                                <div key={r.label} style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 10, border: '1px solid var(--border)' }}>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: 4, fontWeight: 600, textTransform: 'uppercase' }}>{r.label}</div>
-                                    <div style={{ fontSize: '1.25rem', fontWeight: 800, color: r.color }}>{r.value}</div>
-                                </div>
-                            ))}
-                        </div>
-
-                        {currentEnrollment.concessionType !== 'NONE' && (
-                            <div style={{ padding: 12, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.2)', borderRadius: 10, marginBottom: 16 }}>
-                                <Tag size={14} style={{ display: 'inline', marginRight: 6 }} color="#f59e0b" />
-                                <strong style={{ color: '#f59e0b' }}>Concession Applied:</strong>{' '}
-                                <span style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-                                    {currentEnrollment.concessionType === 'PERCENTAGE'
-                                        ? `${currentEnrollment.concessionValue}% discount`
-                                        : `Flat ₹${currentEnrollment.concessionValue} discount`}
-                                </span>
-                            </div>
-                        )}
-
-                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginBottom: 16 }}>
-                            Academic Year: <strong>{currentEnrollment.academicYear}</strong> ·
-                            Enrolled: <strong>{safeFormatDate(currentEnrollment.createdAt)}</strong>
-                        </div>
-
-                        {/* Past/Other Enrollments */}
-                        {studentEnrollments.length > 0 && (
-                            <div style={{ marginTop: 24, marginBottom: 24 }}>
-                                <h4 style={{ fontSize: '0.875rem', fontWeight: 700, marginBottom: 12 }}>Enrollment History</h4>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                                    {studentEnrollments.map(en => (
-                                        <div key={en._id} style={{
-                                            padding: 12, borderRadius: 8, border: '1px solid var(--border)',
-                                            background: en._id === currentEnrollment._id ? 'var(--bg-muted)' : 'var(--bg-surface)',
-                                            display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer'
-                                        }} onClick={() => setCurrentEnrollment(en)}>
-                                            <div>
-                                                <div style={{ fontSize: '0.8125rem', fontWeight: 600 }}>{templateLabel(en.academicClassId as any)}</div>
-                                                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{en.academicYear}</div>
-                                            </div>
-                                            <div style={{ textAlign: 'right' }}>
-                                                <span style={{
-                                                    padding: '2px 8px', borderRadius: 99, fontSize: '0.65rem', fontWeight: 700,
-                                                    ...STATUS_STYLE[en.status],
-                                                }}>
-                                                    {en.status}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-                        {canConcession && currentEnrollment.status === 'ONGOING' && currentEnrollment.concessionType === 'NONE' && (
-                            <button className="btn-secondary" onClick={() => setShowConcessionForm(true)}>
-                                <Tag size={14} /> Apply Concession
-                            </button>
-                        )}
-                        {canTransfer && currentEnrollment.status === 'ONGOING' && (
-                            <button
-                                className="btn-secondary"
-                                style={{ marginLeft: canConcession && currentEnrollment.concessionType === 'NONE' ? 8 : 0 }}
-                                onClick={() => {
-                                    setShowTransferModal(true);
-                                    setTransferTargetClassId('');
-                                    setTransferReason('');
-                                    setTransferConcessionType(currentEnrollment.concessionType as any || 'NONE');
-                                    setTransferConcessionValue(String(currentEnrollment.concessionValue || 0));
-                                    setChangeConcession(false);
-                                }}
-                            >
-                                <ArrowRightLeft size={14} /> Transfer Course
-                            </button>
-                        )}
-                        <button className="btn-secondary" style={{ marginTop: 24, padding: '8px 16px' }} onClick={() => setCurrentEnrollment(null)}>
-                            ← Back to Ledger
+                          </div>
+                          <span className="text-xs font-semibold text-primary shrink-0">
+                            Open →
+                          </span>
                         </button>
+                      ))}
                     </div>
-                </motion.div>
+                  )}
+                </div>
+              )}
+            </div>
+          </M3Card>
+
+          {/* Enrollments Directory Card */}
+          <M3Card variant="elevated" className="overflow-hidden">
+            {allEnrollmentsLoading ? (
+              <div className="p-4 space-y-3">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div key={idx} className="h-14 rounded-xl bg-surface-container animate-pulse" />
+                ))}
+              </div>
+            ) : allEnrollments.length === 0 ? (
+              <div className="p-4">
+                <EmptyState
+                  type="enrollments"
+                  title="No enrollments recorded"
+                  description="Enroll a student into an active academic class to generate their fee schedule."
+                  action={
+                    canCreate ? (
+                      <M3Button variant="filled" size="sm" onClick={() => setShowEnrollForm(true)}>
+                        <Plus className="w-4 h-4" />
+                        <span>New Enrollment</span>
+                      </M3Button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-outline-variant/60 bg-surface-container-low/80 text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                        <th className="py-3 px-4">Student</th>
+                        <th className="py-3 px-3">Class &amp; Program</th>
+                        <th className="py-3 px-3">Year</th>
+                        <th className="py-3 px-3 text-right">Net Fee</th>
+                        <th className="py-3 px-3 text-right">Paid</th>
+                        <th className="py-3 px-3 text-right">Balance</th>
+                        <th className="py-3 px-3">Status</th>
+                        <th className="py-3 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/45 text-sm">
+                      {allEnrollments.map((enrollment) => {
+                        const student = resolveStudent(enrollment.studentId);
+                        const outstanding = enrollment.outstandingBalance ?? 0;
+                        const paid = enrollment.netFee - outstanding;
+                        const statusBadge = STATUS_BADGE[enrollment.status];
+                        const initials = student
+                          ? `${student.firstName.charAt(0)}${student.lastName?.charAt(0) ?? ''}`.toUpperCase()
+                          : '?';
+
+                        return (
+                          <tr
+                            key={enrollment._id}
+                            onClick={() => setCurrentEnrollment(enrollment)}
+                            className="hover:bg-surface-container-low/70 transition-colors cursor-pointer"
+                          >
+                            <td className="py-3 px-4 max-w-[210px]">
+                              <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-xs shrink-0">
+                                  {initials}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-on-surface truncate">
+                                    {student ? `${student.firstName} ${student.lastName}` : '—'}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-on-surface-variant">
+                                    {student?.admissionNumber || '—'}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 max-w-[240px]">
+                              <div className="text-xs font-medium text-on-surface truncate">
+                                <TruncatedText text={formatClassLabel(enrollment.academicClassId, enrollment._id)} />
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-xs font-medium text-on-surface-variant whitespace-nowrap">
+                              {enrollment.academicYear}
+                            </td>
+                            <td className="py-3 px-3 text-right font-semibold text-on-surface tabular-nums whitespace-nowrap">
+                              {formatCurrency(enrollment.netFee)}
+                            </td>
+                            <td className="py-3 px-3 text-right font-semibold text-tertiary tabular-nums whitespace-nowrap">
+                              {formatCurrency(paid)}
+                            </td>
+                            <td
+                              className={`py-3 px-3 text-right font-semibold tabular-nums whitespace-nowrap ${
+                                outstanding > 0 ? 'text-error' : 'text-on-surface-variant'
+                              }`}
+                            >
+                              {formatCurrency(outstanding)}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${statusBadge.cls}`}
+                              >
+                                {statusBadge.label}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <M3Button
+                                variant="tonal"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCurrentEnrollment(enrollment);
+                                }}
+                              >
+                                Details
+                              </M3Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="md:hidden divide-y divide-outline-variant/50">
+                  {allEnrollments.map((enrollment) => {
+                    const student = resolveStudent(enrollment.studentId);
+                    const outstanding = enrollment.outstandingBalance ?? 0;
+                    const paid = enrollment.netFee - outstanding;
+                    const statusBadge = STATUS_BADGE[enrollment.status];
+
+                    return (
+                      <div
+                        key={enrollment._id}
+                        onClick={() => setCurrentEnrollment(enrollment)}
+                        className="p-4 space-y-3 active:bg-surface-container transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-on-surface truncate">
+                              {student ? `${student.firstName} ${student.lastName}` : '—'}
+                            </div>
+                            <div className="text-xs text-on-surface-variant font-mono mt-0.5">
+                              {student?.admissionNumber || '—'} · {enrollment.academicYear}
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${statusBadge.cls}`}
+                          >
+                            {statusBadge.label}
+                          </span>
+                        </div>
+
+                        <div className="text-xs font-medium text-on-surface-variant truncate">
+                          {formatClassLabel(enrollment.academicClassId, enrollment._id)}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 rounded-xl bg-surface-container-low p-2.5 text-center">
+                          <div>
+                            <div className="text-[10px] font-medium uppercase text-on-surface-variant">
+                              Net Fee
+                            </div>
+                            <div className="text-xs font-bold text-on-surface tabular-nums mt-0.5">
+                              {formatCurrency(enrollment.netFee)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-medium uppercase text-on-surface-variant">
+                              Paid
+                            </div>
+                            <div className="text-xs font-bold text-tertiary tabular-nums mt-0.5">
+                              {formatCurrency(paid)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-medium uppercase text-on-surface-variant">
+                              Balance
+                            </div>
+                            <div
+                              className={`text-xs font-bold tabular-nums mt-0.5 ${
+                                outstanding > 0 ? 'text-error' : 'text-on-surface-variant'
+                              }`}
+                            >
+                              {formatCurrency(outstanding)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Pagination Footer */}
+                <div className="px-4 py-3 border-t border-outline-variant/50 bg-surface-container-low/50 flex items-center justify-between gap-2">
+                  <M3Button
+                    variant="outlined"
+                    size="sm"
+                    disabled={ledgerSkip === 0}
+                    onClick={() => setLedgerSkip((s) => Math.max(0, s - LEDGER_LIMIT))}
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Previous</span>
+                  </M3Button>
+                  <span className="text-xs font-semibold text-on-surface-variant tabular-nums">
+                    Page {Math.floor(ledgerSkip / LEDGER_LIMIT) + 1}
+                  </span>
+                  <M3Button
+                    variant="outlined"
+                    size="sm"
+                    disabled={allEnrollments.length < LEDGER_LIMIT}
+                    onClick={() => setLedgerSkip((s) => s + LEDGER_LIMIT)}
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </M3Button>
+                </div>
+              </>
+            )}
+          </M3Card>
+        </>
+      ) : (
+        /* Enrollment Detail View */
+        <div className="space-y-4">
+          <M3Card variant="elevated" className="p-5 space-y-5">
+            {/* Detail Header */}
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-outline-variant/50">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold text-on-surface">
+                    {formatClassLabel(currentEnrollment.academicClassId, currentEnrollment._id)}
+                  </h2>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${detailStatus.cls}`}
+                  >
+                    {detailStatus.label}
+                  </span>
+                </div>
+                <p className="text-xs text-on-surface-variant">
+                  Academic Year <strong className="text-on-surface">{currentEnrollment.academicYear}</strong> ·
+                  Enrolled <strong className="text-on-surface">{safeFormatDate(currentEnrollment.createdAt)}</strong> ·
+                  <span className="font-mono ml-1">ID: {currentEnrollment._id.slice(-8)}</span>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {detailStudent?._id && (
+                  <M3Button
+                    variant="tonal"
+                    size="sm"
+                    onClick={() =>
+                      navigate(`/ledger?studentId=${detailStudent._id}&enrollmentId=${currentEnrollment._id}`)
+                    }
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Open Ledger</span>
+                  </M3Button>
+                )}
+                {canConcession &&
+                  currentEnrollment.status === 'ONGOING' &&
+                  currentEnrollment.concessionType === 'NONE' && (
+                    <M3Button variant="outlined" size="sm" onClick={() => setShowConcessionForm(true)}>
+                      <Tag className="w-3.5 h-3.5" />
+                      <span>Apply Concession</span>
+                    </M3Button>
+                  )}
+              </div>
+            </div>
+
+            {/* Student Summary Card */}
+            {detailStudent && (
+              <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-surface-container border border-outline-variant/40">
+                <div className="w-11 h-11 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base shrink-0">
+                  {detailStudent.firstName.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-on-surface truncate">
+                    {detailStudent.firstName} {detailStudent.lastName}
+                  </div>
+                  <div className="text-xs text-on-surface-variant font-mono">
+                    {detailStudent.admissionNumber} · {detailStudent.phone}
+                  </div>
+                </div>
+                <M3Button
+                  variant="text"
+                  size="sm"
+                  onClick={() => navigate(`/students/${detailStudent._id}/edit`)}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>Profile</span>
+                </M3Button>
+              </div>
             )}
 
-            {/* New Enrollment Modal */}
-            <AnimatePresence>
-                {showEnrollForm && (
-                    <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <motion.div
-                            className="modal-content"
-                            initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }}
-                            onClick={e => e.stopPropagation()}
-                            style={{ maxWidth: 560 }}
-                        >
-                            <h3 style={{ fontSize: '1.25rem', fontWeight: 600, marginBottom: 24, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-                                New Enrollment
-                            </h3>
+            {/* Fee Breakdown Grid */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+              {[
+                {
+                  label: 'Base Fee',
+                  value: formatCurrency(currentEnrollment.totalFee),
+                  toneCls: 'text-on-surface',
+                },
+                {
+                  label: 'Concession',
+                  value: `- ${formatCurrency(currentEnrollment.totalFee - currentEnrollment.netFee)}`,
+                  toneCls: 'text-on-surface-variant',
+                },
+                {
+                  label: 'Final Net Fee',
+                  value: formatCurrency(currentEnrollment.netFee),
+                  toneCls: 'text-primary',
+                },
+                {
+                  label: 'Total Paid',
+                  value: formatCurrency(detailPaid),
+                  toneCls: 'text-tertiary',
+                },
+                {
+                  label: 'Balance Due',
+                  value: formatCurrency(currentEnrollment.outstandingBalance ?? 0),
+                  toneCls:
+                    (currentEnrollment.outstandingBalance ?? 0) > 0 ? 'text-error' : 'text-on-surface-variant',
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/50"
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                    {item.label}
+                  </div>
+                  <div className={`text-lg font-bold tabular-nums mt-1 ${item.toneCls}`}>
+                    {item.value}
+                  </div>
+                </div>
+              ))}
+            </div>
 
-                            {/* Step 1: Student Search */}
-                            <div style={{ marginBottom: 20 }}>
-                                <label className="form-label">Student *</label>
-                                {selectedStudent ? (
-                                    <div style={{
-                                        display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px',
-                                        background: 'var(--bg-subtle)', border: '1px solid var(--border)',
-                                        borderRadius: 'var(--radius-md)',
-                                    }}>
-                                        <div style={{ width: 36, height: 36, background: 'var(--accent)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 600, fontSize: '0.875rem', flexShrink: 0 }}>
-                                            {selectedStudent.firstName.charAt(0)}
-                                        </div>
-                                        <div style={{ flex: 1 }}>
-                                            <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>{selectedStudent.firstName} {selectedStudent.lastName}</div>
-                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{selectedStudent.admissionNumber} · {selectedStudent.phone}</div>
-                                        </div>
-                                        <button onClick={() => { setSelectedStudent(null); setSelectedClass(null); setStudentSearch(''); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
-                                            <X size={14} />
-                                        </button>
-                                    </div>
-                                ) : (
-                                    <div>
-                                        <div style={{ position: 'relative' }}>
-                                            <Search size={14} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                                            <input
-                                                autoFocus
-                                                value={studentSearch}
-                                                onChange={e => setStudentSearch(e.target.value)}
-                                                className="form-input"
-                                                placeholder="Search by name or admission number..."
-                                                style={{ paddingLeft: 36 }}
-                                            />
-                                        </div>
-                                        {dStudentSearch.length >= 2 && (
-                                            <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden', marginTop: 4 }}>
-                                                {sLoading ? (
-                                                    <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.875rem' }}>Searching...</div>
-                                                ) : students.length === 0 ? (
-                                                    <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.875rem' }}>No students found</div>
-                                                ) : (
-                                                    students.map(s => (
-                                                        <button
-                                                            key={s._id}
-                                                            type="button"
-                                                            onClick={() => { setSelectedStudent(s); setStudentSearch(''); }}
-                                                            style={{
-                                                                width: '100%', padding: '10px 14px', border: 'none',
-                                                                borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)',
-                                                                cursor: 'pointer', textAlign: 'left', display: 'flex', alignItems: 'center', gap: 10,
-                                                            }}
-                                                            onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-subtle)')}
-                                                            onMouseLeave={e => (e.currentTarget.style.background = 'var(--bg-surface)')}
-                                                        >
-                                                            <div style={{ width: 32, height: 32, background: 'var(--bg-muted)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)', fontWeight: 600, fontSize: '0.8125rem', flexShrink: 0 }}>
-                                                                {s.firstName.charAt(0)}
-                                                            </div>
-                                                            <div>
-                                                                <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>{s.firstName} {s.lastName}</div>
-                                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{s.admissionNumber} · {s.phone}</div>
-                                                            </div>
-                                                        </button>
-                                                    ))
-                                                )}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
+            {/* Active Concession Banner */}
+            {currentEnrollment.concessionType !== 'NONE' && (
+              <div className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-secondary-container/70 text-on-secondary-container text-sm">
+                <Tag className="w-4 h-4 shrink-0" />
+                <div>
+                  <span className="font-semibold">Concession Applied:</span>{' '}
+                  {currentEnrollment.concessionType === 'PERCENTAGE'
+                    ? `${currentEnrollment.concessionValue}% discount`
+                    : `Flat ${formatCurrency(currentEnrollment.concessionValue)} discount`}
+                </div>
+              </div>
+            )}
+          </M3Card>
 
-                            {/* Step 2: Academic Year + Class Selection */}
-                            {selectedStudent && (
-                                <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-                                    <div style={{ marginBottom: 16 }}>
-                                        <label className="form-label">Academic Year *</label>
-                                        <input
-                                            value={enrollYear}
-                                            onChange={e => { setEnrollYear(e.target.value); setSelectedClass(null); }}
-                                            className="form-input"
-                                            placeholder="e.g. 2024-25"
-                                        />
-                                    </div>
-                                    <div style={{ marginBottom: 20 }}>
-                                        <label className="form-label">Academic Class *</label>
-                                        <select
-                                            value={selectedClass?._id ?? ''}
-                                            onChange={e => {
-                                                const cls = classes.find(c => c._id === e.target.value);
-                                                setSelectedClass(cls ?? null);
-                                            }}
-                                            className="form-select"
-                                        >
-                                            <option value="">— Select a class —</option>
-                                            {classes.map(c => (
-                                                <option key={c._id} value={c._id}>{templateLabel(c)} — ₹{c.totalFee.toLocaleString()}</option>
-                                            ))}
-                                        </select>
-                                        {classes.length === 0 && enrollYear.length >= 6 && (
-                                            <p style={{ fontSize: '0.75rem', color: '#f59e0b', marginTop: 4 }}>
-                                                No active classes for {enrollYear}. Create classes first.
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    {/* Fee preview */}
-                                    {selectedClass && (
-                                        <div style={{ padding: 14, background: 'var(--bg-subtle)', borderRadius: 10, marginBottom: 20, fontSize: '0.875rem' }}>
-                                            <div style={{ fontWeight: 700, marginBottom: 8 }}>Fee Structure Preview</div>
-                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                                                <div><span style={{ color: 'var(--text-muted)' }}>Total Fee: </span><strong>{formatCurrency(selectedClass.totalFee)}</strong></div>
-                                                <div><span style={{ color: 'var(--text-muted)' }}>Installments: </span><strong>{selectedClass.installmentPlan.length}</strong></div>
-                                            </div>
-                                            <div style={{ marginTop: 8 }}>
-                                                {selectedClass.installmentPlan.map(ip => (
-                                                    <div key={ip.installmentNo} style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: 4 }}>
-                                                        Installment {ip.installmentNo}: {formatCurrency(ip.amount)} — due {safeFormatDate(ip.dueDate)}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
-                                </motion.div>
-                            )}
-
-                            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                                <button type="button" className="btn-secondary" onClick={() => { setShowEnrollForm(false); setSelectedStudent(null); setSelectedClass(null); }}>Cancel</button>
-                                <button
-                                    type="button"
-                                    className="btn-primary"
-                                    disabled={!selectedStudent || !selectedClass || enrollMutation.isPending}
-                                    onClick={() => enrollMutation.mutate()}
-                                >
-                                    {enrollMutation.isPending ? 'Enrolling...' : 'Enroll Student'}
-                                </button>
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* Transfer Course Modal */}
-            <AnimatePresence>
-                {showTransferModal && currentEnrollment && (
-                    <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <motion.div
-                            className="modal-content"
-                            initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }}
-                            onClick={e => e.stopPropagation()}
-                            style={{ maxWidth: 580 }}
-                        >
-                            {/* Header */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 24 }}>
-                                <div style={{
-                                    width: 40, height: 40, borderRadius: 10,
-                                    background: 'linear-gradient(135deg,#6366f1,#8b5cf6)',
-                                    display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-                                }}>
-                                    <ArrowRightLeft size={18} color="#fff" />
-                                </div>
-                                <div>
-                                    <h3 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0 }}>Transfer Course</h3>
-                                    <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', margin: 0 }}>
-                                        Move student to a different class. Fees paid on current enrollment will be carried over.
-                                    </p>
-                                </div>
-                                <button
-                                    onClick={() => setShowTransferModal(false)}
-                                    style={{ marginLeft: 'auto', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}
-                                >
-                                    <X size={18} />
-                                </button>
-                            </div>
-
-                            {/* From Enrollment Info */}
-                            <div style={{
-                                padding: '12px 16px', background: 'rgba(239,68,68,0.06)',
-                                border: '1px solid rgba(239,68,68,0.15)', borderRadius: 10, marginBottom: 16,
-                                fontSize: '0.8125rem',
-                            }}>
-                                <div style={{ fontWeight: 600, color: '#ef4444', marginBottom: 4 }}>Current Enrollment (will be CANCELLED)</div>
-                                <div style={{ color: 'var(--text-secondary)' }}>
-                                    {(() => {
-                                        const cls = currentEnrollment.academicClassId as any as AcademicClass;
-                                        const t = typeof cls?.templateId === 'object' ? cls.templateId as ClassTemplate : null;
-                                        if (t) return `Class ${t.grade}${t.stream ? ` – ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''} — Sec ${cls.section}`;
-                                        return `Enrollment ID: ${currentEnrollment._id.slice(-6)}`;
-                                    })()}
-                                    {' '}· Year: <strong>{currentEnrollment.academicYear}</strong>
-                                </div>
-                                <div style={{ marginTop: 6, display: 'flex', gap: 24 }}>
-                                    <div><span style={{ color: 'var(--text-muted)' }}>Net Fee: </span><strong>{formatCurrency(currentEnrollment.netFee)}</strong></div>
-                                    <div><span style={{ color: 'var(--text-muted)' }}>Already Paid: </span>
-                                        <strong style={{ color: '#10b981' }}>
-                                            {formatCurrency(currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0))}
-                                        </strong>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Arrow */}
-                            <div style={{ textAlign: 'center', marginBottom: 16 }}>
-                                <ArrowRightLeft size={20} color="#6366f1" style={{ transform: 'rotate(90deg)' }} />
-                            </div>
-
-                            {/* Target Class Selection */}
-                            <div style={{ marginBottom: 16 }}>
-                                <label className="form-label">Target Class *</label>
-                                <select
-                                    value={transferTargetClassId}
-                                    onChange={e => setTransferTargetClassId(e.target.value)}
-                                    className="form-select"
-                                >
-                                    <option value="">— Select target class —</option>
-                                    {transferClasses.map(c => {
-                                        const t = typeof c.templateId === 'object' ? c.templateId as ClassTemplate : null;
-                                        const label = t
-                                            ? `Class ${t.grade}${t.stream ? ` – ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''} — Sec ${c.section} · ₹${c.totalFee.toLocaleString('en-IN')}`
-                                            : `Class ID: ${c._id} · ₹${c.totalFee.toLocaleString('en-IN')}`;
-                                        return <option key={c._id} value={c._id}>{label}</option>;
-                                    })}
-                                </select>
-                                {transferClasses.length === 0 && (
-                                    <p style={{ fontSize: '0.75rem', color: '#f59e0b', marginTop: 4 }}>
-                                        No other active classes found for academic year {currentEnrollment.academicYear}.
-                                    </p>
-                                )}
-                            </div>
-
-                            {/* Fee carry-over preview */}
-                            {transferTargetClassId && (() => {
-                                const targetCls = transferClasses.find(c => c._id === transferTargetClassId);
-                                const alreadyPaid = currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0);
-
-                                // Calculate new concession amount
-                                let cType = changeConcession ? transferConcessionType : (currentEnrollment.concessionType as any || 'NONE');
-                                let cValString = changeConcession ? transferConcessionValue : String(currentEnrollment.concessionValue || 0);
-                                let cVal = parseFloat(cValString) || 0;
-
-                                let newConcessionAmount = 0;
-                                if (cType === 'PERCENTAGE' && targetCls) {
-                                    newConcessionAmount = (targetCls.totalFee * cVal) / 100;
-                                } else if (cType === 'FLAT') {
-                                    newConcessionAmount = cVal;
-                                }
-
-                                const newNetFee = (targetCls?.totalFee ?? 0) - newConcessionAmount;
-                                const newOutstanding = Math.max(0, newNetFee - alreadyPaid);
-
-                                return targetCls ? (
-                                    <div style={{
-                                        padding: '12px 16px', background: 'rgba(99,102,241,0.06)',
-                                        border: '1px solid rgba(99,102,241,0.15)', borderRadius: 10, marginBottom: 16,
-                                        fontSize: '0.8125rem',
-                                    }}>
-                                        <div style={{ fontWeight: 700, color: '#6366f1', marginBottom: 8 }}>Transfer Summary</div>
-                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                                            <div><span style={{ color: 'var(--text-muted)' }}>New Class Fee:</span> <strong>{formatCurrency(targetCls.totalFee)}</strong></div>
-                                            <div><span style={{ color: 'var(--text-muted)' }}>Amount Carried Over:</span> <strong style={{ color: '#10b981' }}>{formatCurrency(alreadyPaid)}</strong></div>
-                                            <div><span style={{ color: 'var(--text-muted)' }}>New Concession:</span> <strong style={{ color: '#f59e0b' }}>-{formatCurrency(newConcessionAmount)}</strong></div>
-                                            <div><span style={{ color: 'var(--text-muted)' }}>New Net Fee:</span> <strong>{formatCurrency(newNetFee)}</strong></div>
-                                            <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 4, borderTop: '1px solid rgba(99,102,241,0.1)' }}>
-                                                <span style={{ color: 'var(--text-muted)' }}>New Balance After Transfer:</span>{' '}
-                                                <strong style={{ color: newOutstanding > 0 ? '#ef4444' : '#10b981', fontSize: '1rem' }}>{formatCurrency(newOutstanding)}</strong>
-                                            </div>
-                                        </div>
-                                    </div>
-                                ) : null;
-                            })()}
-
-                            {/* Concession Options */}
-                            <div style={{
-                                marginBottom: 20,
-                                padding: 16,
-                                background: changeConcession ? 'rgba(99,102,241,0.04)' : 'transparent',
-                                border: `1px ${changeConcession ? 'solid' : 'dashed'} ${changeConcession ? '#6366f1' : 'var(--border)'}`,
-                                borderRadius: 12,
-                                transition: 'all 0.2s ease'
-                            }}>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: changeConcession ? 16 : 0 }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                        <Tag size={16} color={changeConcession ? '#6366f1' : 'var(--text-muted)'} />
-                                        <div style={{ fontSize: '0.9375rem', fontWeight: 700, color: changeConcession ? '#6366f1' : 'var(--text-primary)' }}>Concession / Discount</div>
-                                    </div>
-                                    <label style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: 10,
-                                        cursor: 'pointer',
-                                        padding: '6px 12px',
-                                        background: changeConcession ? '#6366f1' : 'var(--bg-subtle)',
-                                        color: changeConcession ? '#fff' : 'var(--text-secondary)',
-                                        borderRadius: 20,
-                                        fontSize: '0.75rem',
-                                        fontWeight: 700,
-                                        transition: 'all 0.2s ease',
-                                        boxShadow: changeConcession ? '0 2px 8px rgba(99,102,241,0.3)' : 'none'
-                                    }}>
-                                        <input
-                                            type="checkbox"
-                                            checked={changeConcession}
-                                            onChange={(e) => setChangeConcession(e.target.checked)}
-                                            style={{ cursor: 'pointer', accentColor: '#fff', width: 14, height: 14 }}
-                                        />
-                                        {changeConcession ? 'MODIFIED' : 'CHANGE ?'}
-                                    </label>
-                                </div>
-
-                                {!changeConcession ? (
-                                    <div style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
-                                        Current: <strong>{currentEnrollment.concessionType === 'NONE' ? 'None' : `${currentEnrollment.concessionType} (${currentEnrollment.concessionValue}${currentEnrollment.concessionType === 'PERCENTAGE' ? '%' : '₹'})`}</strong>
-                                        <span style={{ marginLeft: 8 }}>(Will be applied to new class fee by default)</span>
-                                    </div>
-                                ) : (
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                                        <div>
-                                            <label className="form-label" style={{ fontSize: '0.75rem' }}>New Type</label>
-                                            <select
-                                                className="form-select"
-                                                value={transferConcessionType}
-                                                onChange={(e) => setTransferConcessionType(e.target.value as any)}
-                                            >
-                                                <option value="NONE">None</option>
-                                                <option value="PERCENTAGE">Percentage (%)</option>
-                                                <option value="FLAT">Flat Amount (₹)</option>
-                                            </select>
-                                        </div>
-                                        {transferConcessionType !== 'NONE' && (
-                                            <div>
-                                                <label className="form-label" style={{ fontSize: '0.75rem' }}>Value</label>
-                                                <input
-                                                    type="text"
-                                                    inputMode="numeric"
-                                                    className="form-input"
-                                                    value={transferConcessionValue}
-                                                    onChange={(e) => {
-                                                        const raw = e.target.value.replace(/[^0-9.]/g, '');
-                                                        const parts = raw.split('.');
-                                                        const cleaned = parts.length > 2 ? parts[0] + '.' + parts.slice(1).join('') : raw;
-                                                        setTransferConcessionValue(cleaned);
-                                                    }}
-                                                    placeholder="0"
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-
-                            {/* Reason */}
-                            <div style={{ marginBottom: 20 }}>
-                                <label className="form-label">Reason for Transfer (optional)</label>
-                                <textarea
-                                    className="form-input"
-                                    rows={2}
-                                    value={transferReason}
-                                    onChange={e => setTransferReason(e.target.value)}
-                                    placeholder="e.g. Wrong class selected during admission, student requested change..."
-                                />
-                            </div>
-
-                            {/* Warning */}
-                            <div style={{
-                                padding: '10px 14px', background: 'rgba(245,158,11,0.08)',
-                                border: '1px solid rgba(245,158,11,0.2)', borderRadius: 8, marginBottom: 20,
-                                fontSize: '0.8125rem', color: '#f59e0b',
-                            }}>
-                                ⚠️ <strong>This action is irreversible.</strong> The current enrollment will be permanently cancelled and a new one will be created in the selected class.
-                            </div>
-
-                            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                                <button
-                                    type="button" className="btn-secondary"
-                                    onClick={() => { setShowTransferModal(false); setTransferTargetClassId(''); setTransferReason(''); }}
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="button"
-                                    className="btn-primary"
-                                    disabled={!transferTargetClassId || transferMutation.isPending}
-                                    onClick={() => transferMutation.mutate()}
-                                    style={{ background: 'linear-gradient(135deg,#6366f1,#8b5cf6)' }}
-                                >
-                                    {transferMutation.isPending ? 'Transferring...' : '⇄ Confirm Transfer'}
-                                </button>
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* Concession Modal */}
-            <AnimatePresence>
-                {showConcessionForm && (
-                    <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                        <motion.div className="modal-content" initial={{ scale: 0.95 }} animate={{ scale: 1 }} exit={{ scale: 0.95 }} onClick={e => e.stopPropagation()}>
-                            <h3 style={{ fontSize: '1.25rem', fontWeight: 600, marginBottom: 24, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-                                Apply Concession
-                            </h3>
-                            <form onSubmit={hsConcession(d => concessionMutation.mutate(d))}>
-                                <div style={{ marginBottom: 16 }}>
-                                    <label className="form-label">Concession Type *</label>
-                                    <select {...regConcession('concessionType')} className="form-select">
-                                        <option value="PERCENTAGE">Percentage (%)</option>
-                                        <option value="FLAT">Flat Amount (₹)</option>
-                                    </select>
-                                </div>
-                                <div style={{ marginBottom: 16 }}>
-                                    <label className="form-label">Value *</label>
-                                    <input
-                                        type="text"
-                                        inputMode="numeric"
-                                        className={`form-input ${cErrors.concessionValue ? 'error' : ''}`}
-                                        placeholder="e.g. 10 for 10% or 5000 for ₹5000"
-                                        {...regConcession('concessionValue')}
-                                        onChange={registerNumeric('concessionValue', setConcessionValue).onChange}
-                                    />
-                                    {cErrors?.concessionValue && <p className="form-error">{cErrors.concessionValue.message}</p>}
-                                </div>
-                                <div style={{ marginBottom: 24 }}>
-                                    <label className="form-label">Reason (Optional)</label>
-                                    <textarea {...regConcession('reason')} className={`form-input ${cErrors.reason ? 'error' : ''}`} rows={3} placeholder="Optional reason for concession" />
-                                    {cErrors?.reason && <p className="form-error">{cErrors.reason.message}</p>}
-                                </div>
-                                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-                                    <button type="button" className="btn-secondary" onClick={() => { setShowConcessionForm(false); resetConcession(); }}>Cancel</button>
-                                    <button type="submit" className="btn-primary" disabled={concessionMutation.isPending}>
-                                        {concessionMutation.isPending ? 'Applying...' : 'Apply Concession'}
-                                    </button>
-                                </div>
-                            </form>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </AnimatePresence>
+          {/* Student Enrollment History */}
+          {studentEnrollments.length > 0 && (
+            <M3Card variant="elevated" className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-on-surface">Student Enrollment History</h3>
+                <span className="text-xs text-on-surface-variant">
+                  {studentEnrollments.length} record{studentEnrollments.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {studentEnrollments.map((en) => {
+                  const isSelected = en._id === currentEnrollment._id;
+                  const badge = STATUS_BADGE[en.status];
+                  return (
+                    <button
+                      key={en._id}
+                      type="button"
+                      onClick={() => setCurrentEnrollment(en)}
+                      className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-primary-container/35 border-primary/40'
+                          : 'bg-surface-container-low border-outline-variant/50 hover:bg-surface-container'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-on-surface truncate">
+                          {formatClassLabel(en.academicClassId, en._id)}
+                        </div>
+                        <div className="text-xs text-on-surface-variant mt-0.5">
+                          {en.academicYear} · Net {formatCurrency(en.netFee)}
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </M3Card>
+          )}
         </div>
-    );
+      )}
+
+      {/* New Enrollment Sheet */}
+      <M3BottomSheet
+        open={showEnrollForm}
+        onClose={() => {
+          setShowEnrollForm(false);
+          setSelectedStudent(null);
+          setSelectedClass(null);
+          setStudentSearch('');
+        }}
+        title="New Enrollment"
+        subtitle="Select a student and assign them to an active class"
+      >
+        <div className="space-y-4">
+          {/* Step 1: Student Search */}
+          <div>
+            <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+              Student *
+            </label>
+            {selectedStudent ? (
+              <div className="flex items-center gap-3 p-3 rounded-2xl bg-surface-container border border-outline-variant/60">
+                <div className="w-9 h-9 rounded-full bg-primary text-on-primary flex items-center justify-center font-bold text-sm shrink-0">
+                  {selectedStudent.firstName.charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-on-surface truncate">
+                    {selectedStudent.firstName} {selectedStudent.lastName}
+                  </div>
+                  <div className="text-xs text-on-surface-variant font-mono">
+                    {selectedStudent.admissionNumber} · {selectedStudent.phone}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStudent(null);
+                    setSelectedClass(null);
+                    setStudentSearch('');
+                  }}
+                  className="p-1.5 rounded-full text-on-surface-variant hover:bg-surface-container-high cursor-pointer"
+                  aria-label="Remove selected student"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    autoFocus
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Search by name or admission number..."
+                    className="w-full h-10 pl-10 pr-4 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary"
+                  />
+                </div>
+                {dStudentSearch.length >= 2 && (
+                  <div className="mt-2 rounded-2xl border border-outline-variant/80 bg-surface-container-lowest overflow-hidden divide-y divide-outline-variant/50 max-h-56 overflow-y-auto">
+                    {sLoading ? (
+                      <div className="p-3 text-center text-xs text-on-surface-variant">Searching...</div>
+                    ) : students.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-on-surface-variant">No students found</div>
+                    ) : (
+                      students.map((s) => (
+                        <button
+                          key={s._id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedStudent(s);
+                            setStudentSearch('');
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center gap-3 hover:bg-surface-container transition-colors cursor-pointer"
+                        >
+                          <div className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface flex items-center justify-center font-semibold text-xs shrink-0">
+                            {s.firstName.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-on-surface truncate">
+                              {s.firstName} {s.lastName}
+                            </div>
+                            <div className="text-xs text-on-surface-variant font-mono">
+                              {s.admissionNumber} · {s.phone}
+                            </div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Step 2: Academic Year & Class */}
+          {selectedStudent && (
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                  Academic Year *
+                </label>
+                <input
+                  value={enrollYear}
+                  onChange={(e) => {
+                    setEnrollYear(e.target.value);
+                    setSelectedClass(null);
+                  }}
+                  placeholder="e.g. 2026-27"
+                  className="w-full h-10 px-3.5 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                  Academic Class *
+                </label>
+                <select
+                  value={selectedClass?._id ?? ''}
+                  onChange={(e) => {
+                    const cls = classes.find((c) => c._id === e.target.value);
+                    setSelectedClass(cls ?? null);
+                  }}
+                  className="w-full h-10 px-3 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+                >
+                  <option value="">— Select a class —</option>
+                  {classes.map((c) => {
+                    const isExpired = Boolean(c.accountSummary?.isExpired);
+                    return (
+                      <option key={c._id} value={c._id} disabled={isExpired}>
+                        {formatClassLabel(c)} — {formatCurrency(c.totalFee)}
+                        {isExpired ? ' (Expired)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                {classes.length === 0 && enrollYear.length >= 6 && (
+                  <p className="text-xs text-error mt-1">
+                    No active classes found for {enrollYear}. Create classes first.
+                  </p>
+                )}
+              </div>
+
+              {selectedClass && (
+                <div className="p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/60 space-y-2 text-xs">
+                  <div className="font-bold text-on-surface">Fee Structure Preview</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className="text-on-surface-variant">Total Fee: </span>
+                      <strong className="text-on-surface">{formatCurrency(selectedClass.totalFee)}</strong>
+                    </div>
+                    <div>
+                      <span className="text-on-surface-variant">Installments: </span>
+                      <strong className="text-on-surface">{selectedClass.installmentPlan.length}</strong>
+                    </div>
+                  </div>
+                  <div className="space-y-1 pt-1 border-t border-outline-variant/40">
+                    {selectedClass.installmentPlan.map((ip) => (
+                      <div key={ip.installmentNo} className="flex justify-between text-on-surface-variant">
+                        <span>Installment {ip.installmentNo}</span>
+                        <span className="font-medium text-on-surface">
+                          {formatCurrency(ip.amount)} · due {safeFormatDate(ip.dueDate)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <M3Button
+              variant="text"
+              onClick={() => {
+                setShowEnrollForm(false);
+                setSelectedStudent(null);
+                setSelectedClass(null);
+              }}
+            >
+              Cancel
+            </M3Button>
+            <M3Button
+              variant="filled"
+              disabled={!selectedStudent || !selectedClass || enrollMutation.isPending}
+              onClick={() => enrollMutation.mutate()}
+            >
+              {enrollMutation.isPending ? 'Enrolling...' : 'Enroll Student'}
+            </M3Button>
+          </div>
+        </div>
+      </M3BottomSheet>
+
+      {/* Transfer Course Sheet */}
+      <M3BottomSheet
+        open={showTransferModal && Boolean(currentEnrollment)}
+        onClose={() => {
+          setShowTransferModal(false);
+          setTransferTargetClassId('');
+          setTransferReason('');
+        }}
+        title="Transfer Course"
+        subtitle="Move student to another class while carrying over paid fees"
+      >
+        {currentEnrollment && (
+          <div className="space-y-4">
+            {/* Current Class Card */}
+            <div className="p-3.5 rounded-2xl bg-error-container/40 border border-error/20 text-xs space-y-1">
+              <div className="font-bold text-error">Current Enrollment (Will Be Cancelled)</div>
+              <div className="text-on-surface font-medium">
+                {formatClassLabel(currentEnrollment.academicClassId, currentEnrollment._id)} ·{' '}
+                {currentEnrollment.academicYear}
+              </div>
+              <div className="flex items-center gap-4 pt-1">
+                <span>
+                  Net Fee: <strong>{formatCurrency(currentEnrollment.netFee)}</strong>
+                </span>
+                <span>
+                  Carried Over:{' '}
+                  <strong className="text-tertiary">
+                    {formatCurrency(currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0))}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            {/* Target Class Select */}
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                Target Class *
+              </label>
+              <select
+                value={transferTargetClassId}
+                onChange={(e) => setTransferTargetClassId(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+              >
+                <option value="">— Select target class —</option>
+                {transferClasses.map((c) => {
+                  const isExpired = Boolean(c.accountSummary?.isExpired);
+                  return (
+                    <option key={c._id} value={c._id} disabled={isExpired}>
+                      {formatClassLabel(c)} · {formatCurrency(c.totalFee)}
+                      {isExpired ? ' (Expired)' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+              {transferClasses.length === 0 && (
+                <p className="text-xs text-error mt-1">
+                  No other active classes found for {currentEnrollment.academicYear}.
+                </p>
+              )}
+            </div>
+
+            {/* Carry-over Summary */}
+            {transferTargetClassId &&
+              (() => {
+                const targetCls = transferClasses.find((c) => c._id === transferTargetClassId);
+                if (!targetCls) return null;
+
+                const alreadyPaid = currentEnrollment.netFee - (currentEnrollment.outstandingBalance ?? 0);
+                const cType: ConcessionType = changeConcession
+                  ? transferConcessionType
+                  : currentEnrollment.concessionType || 'NONE';
+                const cVal = parseFloat(
+                  changeConcession ? transferConcessionValue : String(currentEnrollment.concessionValue || 0)
+                ) || 0;
+
+                const newConcessionAmount =
+                  cType === 'PERCENTAGE'
+                    ? (targetCls.totalFee * cVal) / 100
+                    : cType === 'FLAT'
+                    ? cVal
+                    : 0;
+                const newNetFee = targetCls.totalFee - newConcessionAmount;
+                const newOutstanding = Math.max(0, newNetFee - alreadyPaid);
+
+                return (
+                  <div className="p-3.5 rounded-2xl bg-primary-container/35 border border-primary/20 text-xs space-y-2">
+                    <div className="font-bold text-primary">Transfer Preview</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-on-surface-variant">New Class Fee: </span>
+                        <strong>{formatCurrency(targetCls.totalFee)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-on-surface-variant">Carried Over: </span>
+                        <strong className="text-tertiary">{formatCurrency(alreadyPaid)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-on-surface-variant">Concession: </span>
+                        <strong>-{formatCurrency(newConcessionAmount)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-on-surface-variant">New Net Fee: </span>
+                        <strong>{formatCurrency(newNetFee)}</strong>
+                      </div>
+                    </div>
+                    <div className="pt-2 border-t border-primary/15 flex items-center justify-between">
+                      <span className="text-on-surface-variant font-medium">New Balance After Transfer</span>
+                      <strong className={`text-sm tabular-nums ${newOutstanding > 0 ? 'text-error' : 'text-tertiary'}`}>
+                        {formatCurrency(newOutstanding)}
+                      </strong>
+                    </div>
+                  </div>
+                );
+              })()}
+
+            {/* Concession Override Toggle */}
+            <div
+              className={`p-3.5 rounded-2xl border transition-colors ${
+                changeConcession
+                  ? 'bg-primary-container/20 border-primary/40'
+                  : 'bg-surface-container-low border-outline-variant/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-on-surface">
+                  <Tag className="w-3.5 h-3.5 text-primary" />
+                  <span>Concession / Discount</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChangeConcession((prev) => !prev)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                    changeConcession
+                      ? 'bg-primary text-on-primary'
+                      : 'bg-surface-container-high text-on-surface-variant'
+                  }`}
+                >
+                  {changeConcession ? 'Customizing' : 'Modify'}
+                </button>
+              </div>
+
+              {!changeConcession ? (
+                <p className="text-xs text-on-surface-variant mt-2">
+                  Current:{' '}
+                  <strong className="text-on-surface">
+                    {currentEnrollment.concessionType === 'NONE'
+                      ? 'None'
+                      : `${currentEnrollment.concessionType} (${currentEnrollment.concessionValue}${
+                          currentEnrollment.concessionType === 'PERCENTAGE' ? '%' : '₹'
+                        })`}
+                  </strong>{' '}
+                  — carried into target class by default.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 mt-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                      New Type
+                    </label>
+                    <select
+                      value={transferConcessionType}
+                      onChange={(e) => setTransferConcessionType(e.target.value as ConcessionType)}
+                      className="w-full h-9 px-2.5 rounded-xl bg-surface-container border border-outline-variant text-xs text-on-surface"
+                    >
+                      <option value="NONE">None</option>
+                      <option value="PERCENTAGE">Percentage (%)</option>
+                      <option value="FLAT">Flat Amount (₹)</option>
+                    </select>
+                  </div>
+                  {transferConcessionType !== 'NONE' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                        Value
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={transferConcessionValue}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/[^0-9.]/g, '');
+                          const parts = raw.split('.');
+                          const cleaned = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : raw;
+                          setTransferConcessionValue(cleaned);
+                        }}
+                        placeholder="0"
+                        className="w-full h-9 px-3 rounded-xl bg-surface-container border border-outline-variant text-xs text-on-surface"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Reason */}
+            <div>
+              <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                Reason for Transfer (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                placeholder="e.g. Batch upgrade or wrong class selected during admission..."
+                className="w-full p-3 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary resize-none"
+              />
+            </div>
+
+            {/* Irreversible Warning */}
+            <div className="flex items-start gap-2.5 p-3 rounded-2xl bg-error-container/35 text-on-error-container text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                <strong>This action is irreversible.</strong> The current enrollment will be permanently cancelled
+                and replaced with a new enrollment in the target class.
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <M3Button
+                variant="text"
+                onClick={() => {
+                  setShowTransferModal(false);
+                  setTransferTargetClassId('');
+                  setTransferReason('');
+                }}
+              >
+                Cancel
+              </M3Button>
+              <M3Button
+                variant="filled"
+                disabled={!transferTargetClassId || transferMutation.isPending}
+                onClick={() => transferMutation.mutate()}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>{transferMutation.isPending ? 'Transferring...' : 'Confirm Transfer'}</span>
+              </M3Button>
+            </div>
+          </div>
+        )}
+      </M3BottomSheet>
+
+      {/* Apply Concession Sheet */}
+      <M3BottomSheet
+        open={showConcessionForm}
+        onClose={() => {
+          setShowConcessionForm(false);
+          resetConcession();
+        }}
+        title="Apply Concession"
+        subtitle="Add a percentage or flat fee discount to this enrollment"
+      >
+        <form onSubmit={hsConcession((d) => concessionMutation.mutate(d))} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+              Concession Type *
+            </label>
+            <select
+              {...regConcession('concessionType')}
+              className="w-full h-10 px-3 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface focus:outline-none focus:border-primary"
+            >
+              <option value="PERCENTAGE">Percentage (%)</option>
+              <option value="FLAT">Flat Amount (₹)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+              Value *
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              placeholder="e.g. 10 for 10% or 5000 for ₹5000"
+              {...regConcession('concessionValue')}
+              onChange={(e) => {
+                const val = e.target.value.replace(/[^0-9.]/g, '');
+                const parts = val.split('.');
+                const cleaned = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : val;
+                e.target.value = cleaned;
+                setConcessionValue('concessionValue', cleaned === '' ? Number.NaN : Number(cleaned), {
+                  shouldValidate: true,
+                });
+              }}
+              className={`w-full h-10 px-3.5 rounded-xl bg-surface-container border text-sm text-on-surface focus:outline-none focus:border-primary ${
+                cErrors.concessionValue ? 'border-error' : 'border-outline-variant'
+              }`}
+            />
+            {cErrors.concessionValue && (
+              <p className="text-xs text-error mt-1">{cErrors.concessionValue.message}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+              Reason (optional)
+            </label>
+            <textarea
+              {...regConcession('reason')}
+              rows={3}
+              placeholder="Optional note explaining this concession..."
+              className={`w-full p-3 rounded-xl bg-surface-container border text-sm text-on-surface focus:outline-none focus:border-primary resize-none ${
+                cErrors.reason ? 'border-error' : 'border-outline-variant'
+              }`}
+            />
+            {cErrors.reason && <p className="text-xs text-error mt-1">{cErrors.reason.message}</p>}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <M3Button
+              variant="text"
+              type="button"
+              onClick={() => {
+                setShowConcessionForm(false);
+                resetConcession();
+              }}
+            >
+              Cancel
+            </M3Button>
+            <M3Button variant="filled" type="submit" disabled={concessionMutation.isPending}>
+              {concessionMutation.isPending ? 'Applying...' : 'Apply Concession'}
+            </M3Button>
+          </div>
+        </form>
+      </M3BottomSheet>
+    </div>
+  );
 }

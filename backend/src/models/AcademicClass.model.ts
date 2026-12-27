@@ -6,6 +6,12 @@ export interface IInstallmentPlan {
     amount: number;
 }
 
+export interface IAccountsClosure {
+    closedAt: Date;
+    closedBy: Types.ObjectId;
+    note: string;
+}
+
 export interface IAcademicClass extends Document {
     _id: Types.ObjectId;
     templateId: Types.ObjectId;
@@ -13,6 +19,8 @@ export interface IAcademicClass extends Document {
     section: string;
     totalFee: number;
     installmentPlan: IInstallmentPlan[];
+    expiresAt: Date | null;
+    accountsClosure: IAccountsClosure | null;
     isActive: boolean;
     createdBy: Types.ObjectId;
     createdAt: Date;
@@ -24,6 +32,15 @@ const InstallmentPlanSchema = new Schema<IInstallmentPlan>(
         installmentNo: { type: Number, required: true, min: 1 },
         dueDate: { type: Date, required: true },
         amount: { type: Number, required: true, min: 0 },
+    },
+    { _id: false }
+);
+
+const AccountsClosureSchema = new Schema<IAccountsClosure>(
+    {
+        closedAt: { type: Date, required: true },
+        closedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        note: { type: String, trim: true, default: '', maxlength: 500 },
     },
     { _id: false }
 );
@@ -67,6 +84,15 @@ const AcademicClassSchema = new Schema<IAcademicClass>(
                 },
                 message: 'Sum of installment amounts must equal totalFee',
             },
+        },
+        expiresAt: {
+            type: Date,
+            default: null,
+            index: true,
+        },
+        accountsClosure: {
+            type: AccountsClosureSchema,
+            default: null,
         },
         isActive: {
             type: Boolean,

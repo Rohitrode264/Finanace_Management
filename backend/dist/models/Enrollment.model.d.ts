@@ -1,6 +1,12 @@
 import mongoose, { Document, Types } from 'mongoose';
 export type EnrollmentStatus = 'ONGOING' | 'COMPLETED' | 'CANCELLED';
 export type ConcessionType = 'PERCENTAGE' | 'FLAT' | 'NONE';
+export interface IAccountSettlement {
+    reason: string;
+    unpaidAmountAtSettlement: number;
+    settledAt: Date;
+    settledBy: Types.ObjectId;
+}
 export interface IEnrollment extends Document {
     _id: Types.ObjectId;
     studentId: Types.ObjectId;
@@ -11,6 +17,7 @@ export interface IEnrollment extends Document {
     concessionValue: number;
     netFee: number;
     status: EnrollmentStatus;
+    accountSettlement: IAccountSettlement | null;
     createdBy: Types.ObjectId;
     createdAt: Date;
     updatedAt: Date;

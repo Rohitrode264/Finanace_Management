@@ -4,6 +4,11 @@ export interface IInstallmentPlan {
     dueDate: Date;
     amount: number;
 }
+export interface IAccountsClosure {
+    closedAt: Date;
+    closedBy: Types.ObjectId;
+    note: string;
+}
 export interface IAcademicClass extends Document {
     _id: Types.ObjectId;
     templateId: Types.ObjectId;
@@ -11,6 +16,8 @@ export interface IAcademicClass extends Document {
     section: string;
     totalFee: number;
     installmentPlan: IInstallmentPlan[];
+    expiresAt: Date | null;
+    accountsClosure: IAccountsClosure | null;
     isActive: boolean;
     createdBy: Types.ObjectId;
     createdAt: Date;

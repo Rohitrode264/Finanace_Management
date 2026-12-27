@@ -40,6 +40,11 @@ const InstallmentPlanSchema = new mongoose_1.Schema({
     dueDate: { type: Date, required: true },
     amount: { type: Number, required: true, min: 0 },
 }, { _id: false });
+const AccountsClosureSchema = new mongoose_1.Schema({
+    closedAt: { type: Date, required: true },
+    closedBy: { type: mongoose_1.Schema.Types.ObjectId, ref: 'User', required: true },
+    note: { type: String, trim: true, default: '', maxlength: 500 },
+}, { _id: false });
 const AcademicClassSchema = new mongoose_1.Schema({
     templateId: {
         type: mongoose_1.Schema.Types.ObjectId,
@@ -79,6 +84,15 @@ const AcademicClassSchema = new mongoose_1.Schema({
             },
             message: 'Sum of installment amounts must equal totalFee',
         },
+    },
+    expiresAt: {
+        type: Date,
+        default: null,
+        index: true,
+    },
+    accountsClosure: {
+        type: AccountsClosureSchema,
+        default: null,
     },
     isActive: {
         type: Boolean,

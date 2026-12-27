@@ -1,243 +1,188 @@
-import { useState, useEffect, useRef } from 'react';
-import { Lock, Eye, EyeOff, ShieldAlert } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Eye, EyeOff, Lock, ShieldAlert, X } from 'lucide-react';
+import { M3Button } from '../m3/M3Components';
 import { useSecureTabsStore } from '../../store/secureTabsStore';
+import { useAuthStore } from '../../store/authStore';
 
 interface SecureTabUnlockProps {
-    /** If true renders as a full-page block (for direct URL access). If false, renders as a modal overlay. */
-    fullPage?: boolean;
-    onClose?: () => void;
+  /** If true renders as a full-page block (for direct URL access). If false, renders as a modal overlay. */
+  fullPage?: boolean;
+  onClose?: () => void;
 }
 
 export function SecureTabUnlock({ fullPage = false, onClose }: SecureTabUnlockProps) {
-    const unlock = useSecureTabsStore((s) => s.unlock);
-    const [password, setPassword] = useState('');
-    const [showPw, setShowPw] = useState(false);
-    const [error, setError] = useState('');
-    const [shake, setShake] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const inputRef = useRef<HTMLInputElement>(null);
+  const unlock = useSecureTabsStore((s) => s.unlock);
+  const user = useAuthStore((s) => s.user);
+  const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [error, setError] = useState('');
+  const [shakeKey, setShakeKey] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-    useEffect(() => {
-        // Auto-focus after mount
-        const t = setTimeout(() => inputRef.current?.focus(), 120);
-        return () => clearTimeout(t);
-    }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 90);
+    return () => window.clearTimeout(timer);
+  }, []);
 
-    async function handleSubmit(e: React.FormEvent) {
-        e.preventDefault();
-        setLoading(true);
-        const ok = await unlock(password);
-        setLoading(false);
-        if (ok) {
-            onClose?.();
-        } else {
-            setError('Incorrect password. Please try again.');
-            setShake(true);
-            setPassword('');
-            setTimeout(() => setShake(false), 600);
-        }
+  useEffect(() => {
+    if (fullPage || !onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullPage, onClose]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password || loading) return;
+    setLoading(true);
+    const ok = await unlock(password);
+    setLoading(false);
+    if (ok) {
+      onClose?.();
+    } else {
+      setError('Incorrect password. Please try again.');
+      setShakeKey((k) => k + 1);
+      setPassword('');
+      window.setTimeout(() => inputRef.current?.focus(), 60);
     }
+  }
 
-    const card = (
-        <div
-            style={{
-                background: '#111111',
-                border: '1px solid #2a2a2a',
-                borderRadius: 16,
-                padding: '40px 36px',
-                width: '100%',
-                maxWidth: 380,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 0,
-                boxShadow: '0 32px 80px rgba(0,0,0,0.7)',
-                animation: shake ? 'secureShake 0.55s ease' : undefined,
-            }}
+  const card = (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.96, y: 10 }}
+      animate={{
+        opacity: 1,
+        scale: 1,
+        y: 0,
+        x: shakeKey > 0 ? [0, -8, 8, -6, 6, -3, 3, 0] : 0,
+      }}
+      exit={{ opacity: 0, scale: 0.96, y: 8 }}
+      transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }}
+      onClick={(e) => e.stopPropagation()}
+      className="relative w-full max-w-[400px] rounded-3xl bg-surface-container-lowest border border-outline-variant/75 shadow-[0_20px_60px_rgba(16,24,40,0.18)] p-7 sm:p-8"
+    >
+      {!fullPage && onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close unlock dialog"
+          className="absolute right-4 top-4 w-8 h-8 rounded-full inline-flex items-center justify-center text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer"
         >
-            <style>{`
-                @keyframes secureShake {
-                    0%,100% { transform: translateX(0); }
-                    15% { transform: translateX(-8px); }
-                    30% { transform: translateX(8px); }
-                    45% { transform: translateX(-6px); }
-                    60% { transform: translateX(6px); }
-                    75% { transform: translateX(-3px); }
-                    90% { transform: translateX(3px); }
-                }
-                @keyframes secureSpinner {
-                    to { transform: rotate(360deg); }
-                }
-                @keyframes secureGlow {
-                    0%, 100% { box-shadow: 0 0 0 0 rgba(156,163,175,0.0); }
-                    50% { box-shadow: 0 0 0 6px rgba(156,163,175,0.08); }
-                }
-                .secure-unlock-input:focus {
-                    outline: none;
-                    border-color: #555 !important;
-                    background: #1a1a1a !important;
-                }
-                .secure-unlock-input::placeholder { color: #444; }
-                .secure-unlock-btn:hover { background: #2a2a2a !important; }
-                .secure-unlock-btn:active { transform: scale(0.98); }
-                .secure-eye-btn:hover { color: #aaa !important; }
-            `}</style>
+          <X className="w-4 h-4" />
+        </button>
+      )}
 
-            {/* Icon */}
-            <div style={{
-                width: 56, height: 56, borderRadius: '50%',
-                background: '#1c1c1c',
-                border: '1px solid #2e2e2e',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                marginBottom: 20,
-            }}>
-                <Lock size={22} color="#888" strokeWidth={1.8} />
-            </div>
+      <div className="flex flex-col items-center text-center">
+        <div className="w-14 h-14 rounded-2xl bg-primary-container text-on-primary-container flex items-center justify-center mb-5 shadow-2xs">
+          <Lock className="w-6 h-6" strokeWidth={2} />
+        </div>
 
-            {/* Title */}
-            <div style={{ fontSize: '1.05rem', fontWeight: 600, color: '#e0e0e0', marginBottom: 6, letterSpacing: '-0.01em' }}>
-                Restricted Access
-            </div>
-            <div style={{ fontSize: '0.78rem', color: '#555', marginBottom: 28, textAlign: 'center', lineHeight: 1.5 }}>
-                This section is locked. Enter the access password to continue.
-            </div>
+        <h2 className="text-lg font-bold text-on-surface tracking-tight">
+          Restricted Access
+        </h2>
+        <p className="text-xs text-on-surface-variant mt-1.5 leading-relaxed max-w-[300px]">
+          {user?.name
+            ? `Verify the password for ${user.name} (${user.email}) to unlock financial records.`
+            : 'This section contains protected financial totals. Enter your password to continue.'}
+        </p>
+      </div>
 
-            {/* Form */}
-            <form onSubmit={handleSubmit} style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ position: 'relative' }}>
-                    <input
-                        ref={inputRef}
-                        type={showPw ? 'text' : 'password'}
-                        value={password}
-                        onChange={(e) => { setPassword(e.target.value); setError(''); }}
-                        placeholder="Enter password"
-                        className="secure-unlock-input"
-                        autoComplete="off"
-                        style={{
-                            width: '100%',
-                            background: '#161616',
-                            border: '1px solid #2a2a2a',
-                            borderRadius: 10,
-                            padding: '11px 44px 11px 14px',
-                            fontSize: '0.875rem',
-                            color: '#d4d4d4',
-                            fontFamily: 'inherit',
-                            boxSizing: 'border-box',
-                            transition: 'border-color 0.2s, background 0.2s',
-                            letterSpacing: showPw ? 'normal' : '0.08em',
-                        }}
-                    />
-                    <button
-                        type="button"
-                        onClick={() => setShowPw((v) => !v)}
-                        className="secure-eye-btn"
-                        style={{
-                            position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)',
-                            background: 'none', border: 'none', cursor: 'pointer',
-                            color: '#444', padding: 0, display: 'flex', alignItems: 'center',
-                            transition: 'color 0.2s',
-                        }}
-                    >
-                        {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
-                    </button>
-                </div>
+      <form onSubmit={handleSubmit} className="mt-6 space-y-3.5">
+        <div>
+          <label htmlFor="secure-tab-password" className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+            Account Password
+          </label>
+          <div className="relative">
+            <input
+              id="secure-tab-password"
+              ref={inputRef}
+              type={showPw ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError('');
+              }}
+              placeholder="Enter your password"
+              autoComplete="current-password"
+              className={`w-full h-11 pl-3.5 pr-10 rounded-xl bg-surface-container border text-sm text-on-surface placeholder:text-on-surface-variant/65 focus:outline-none focus:ring-2 transition-all ${
+                error
+                  ? 'border-error focus:border-error focus:ring-error/15'
+                  : 'border-outline-variant focus:border-primary focus:ring-primary/15'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPw((v) => !v)}
+              aria-label={showPw ? 'Hide password' : 'Show password'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full inline-flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+            >
+              {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
 
-                {error && (
-                    <div style={{
-                        display: 'flex', alignItems: 'center', gap: 6,
-                        fontSize: '0.74rem', color: '#888',
-                        background: '#1a1a1a', border: '1px solid #2a2a2a',
-                        borderRadius: 7, padding: '8px 10px',
-                    }}>
-                        <ShieldAlert size={13} color="#666" />
-                        {error}
-                    </div>
-                )}
+        <AnimatePresence>
+          {error && (
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-error-container/75 text-on-error-container text-xs font-medium"
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-                <button
-                    type="submit"
-                    className="secure-unlock-btn"
-                    disabled={!password || loading}
-                    style={{
-                        width: '100%',
-                        background: '#1e1e1e',
-                        border: '1px solid #333',
-                        borderRadius: 10,
-                        padding: '11px 0',
-                        fontSize: '0.85rem',
-                        fontWeight: 600,
-                        color: (password && !loading) ? '#ccc' : '#3a3a3a',
-                        cursor: (password && !loading) ? 'pointer' : 'not-allowed',
-                        fontFamily: 'inherit',
-                        letterSpacing: '0.02em',
-                        transition: 'all 0.2s',
-                        marginTop: 2,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                    }}
-                >
-                    {loading ? (
-                        <>
-                            <span style={{
-                                width: 13, height: 13,
-                                border: '2px solid #3a3a3a',
-                                borderTopColor: '#888',
-                                borderRadius: '50%',
-                                display: 'inline-block',
-                                animation: 'secureSpinner 0.7s linear infinite',
-                            }} />
-                            Verifying…
-                        </>
-                    ) : 'Unlock'}
-                </button>
-            </form>
-
-            {/* Close / cancel — only for modal */}
-            {!fullPage && onClose && (
-                <button
-                    onClick={onClose}
-                    style={{
-                        marginTop: 18, background: 'none', border: 'none',
-                        fontSize: '0.75rem', color: '#3a3a3a', cursor: 'pointer',
-                        fontFamily: 'inherit', transition: 'color 0.2s',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.color = '#666')}
-                    onMouseLeave={(e) => (e.currentTarget.style.color = '#3a3a3a')}
-                >
-                    Cancel
-                </button>
+        <div className="pt-1 flex flex-col gap-2">
+          <M3Button
+            type="submit"
+            variant="filled"
+            size="md"
+            fullWidth
+            disabled={!password || loading}
+          >
+            {loading ? (
+              <>
+                <span className="w-4 h-4 rounded-full border-2 border-on-primary/35 border-t-on-primary animate-spin" />
+                <span>Verifying...</span>
+              </>
+            ) : (
+              'Unlock Section'
             )}
+          </M3Button>
+
+          {!fullPage && onClose && (
+            <M3Button type="button" variant="text" size="sm" fullWidth onClick={onClose}>
+              Cancel
+            </M3Button>
+          )}
         </div>
-    );
+      </form>
+    </motion.div>
+  );
 
-    if (fullPage) {
-        return (
-            <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                minHeight: '100%', padding: '40px 16px',
-                background: 'var(--bg-base, #0d0d0d)',
-            }}>
-                {card}
-            </div>
-        );
-    }
-
-    // Modal overlay
+  if (fullPage) {
     return (
-        <div
-            style={{
-                position: 'fixed', inset: 0,
-                background: 'rgba(0,0,0,0.75)',
-                backdropFilter: 'blur(6px)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                zIndex: 9999,
-                padding: 16,
-            }}
-            onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
-        >
-            {card}
-        </div>
+      <div className="min-h-[calc(100vh-88px)] flex items-center justify-center px-4 py-10 bg-surface">
+        {card}
+      </div>
     );
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]"
+      onClick={() => onClose?.()}
+    >
+      {card}
+    </div>,
+    document.body
+  );
 }

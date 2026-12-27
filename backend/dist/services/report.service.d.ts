@@ -1,3 +1,4 @@
+import { ProgramAccountStatus } from './programAccounts.service';
 export interface DailyReportSummary {
     date: string;
     totalCollected: number;
@@ -35,20 +36,47 @@ export interface DailyReportSummary {
     };
 }
 export interface EagleEyeStudentRow {
+    enrollmentId: string;
     name: string;
     admissionNumber: string;
     netFee: number;
     paid: number;
     outstanding: number;
+    settlementReason?: string | null;
 }
 export interface EagleEyeClassGroup {
+    classId: string;
     className: string;
     academicYear: string;
+    expiresAt: string | null;
+    accountStatus: ProgramAccountStatus;
+    totalClassStudents: number;
+    clearedStudentsCount: number;
+    pendingStudentsCount: number;
+    unsettledStudentsCount: number;
+    settledUnpaidStudentsCount: number;
+    classTotalNetFee: number;
+    classTotalCollected: number;
+    inclusionReason: string | null;
     enrolled: number;
     totalFees: number;
     collected: number;
     outstanding: number;
     students: EagleEyeStudentRow[];
+}
+export interface ClosedExpiredProgramSummary {
+    classId: string;
+    className: string;
+    academicYear: string;
+    expiresAt: string | null;
+    status: ProgramAccountStatus;
+    totalStudents: number;
+    paidStudents: number;
+    settledUnpaidStudents: number;
+    closedAt: string | null;
+    closureNote: string | null;
+    historicalCollected: number;
+    historicalUnpaid: number;
 }
 export interface EagleEyeReport {
     generatedAt: string;
@@ -58,8 +86,11 @@ export interface EagleEyeReport {
         totalFees: number;
         totalCollected: number;
         totalOutstanding: number;
+        expiredPendingClearanceCount: number;
+        closedExpiredClassesCount: number;
     };
     byClass: EagleEyeClassGroup[];
+    closedExpiredPrograms: ClosedExpiredProgramSummary[];
     atRisk: (EagleEyeStudentRow & {
         className: string;
         academicYear: string;
@@ -101,7 +132,38 @@ export declare class ReportService {
      */
     private validateFingerprintToken;
     getDashboardOverview(today: Date): Promise<{
-        daily: DailyReportSummary;
+        daily: {
+            date: string;
+            totalCollected: number;
+            totalConcessions: number;
+            totalCancellations: number;
+            netReceipts: number;
+            ncpShare: number;
+            entryCount: number;
+            newAdmissions: {
+                total: number;
+                students: {
+                    name: string;
+                    admissionNumber: string;
+                    enrollmentClass: string;
+                    deposited: number;
+                    totalPaid: number;
+                    left: number;
+                    collectedBy: string;
+                    paymentMode: string;
+                }[];
+            };
+            existingStudentsActivity: {
+                name: string;
+                admissionNumber: string;
+                enrollmentClass: string;
+                deposited: number;
+                totalPaid: number;
+                left: number;
+                collectedBy: string;
+                paymentMode: string;
+            }[];
+        };
         stats: {
             totalStudents: number;
             totalClasses: number;
@@ -109,7 +171,8 @@ export declare class ReportService {
         };
     }>;
     /**
-     * Eagle-Eye: full session overview grouped by class.
+     * Eagle-Eye: institutional accounts overview grouped by class.
+     * Excludes expired programs once cleared or closed with assigned settlement reasons.
      */
     getEagleEye(): Promise<EagleEyeReport>;
     getTransactions(filters: {

@@ -1,378 +1,386 @@
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { motion } from 'framer-motion';
+import { useNavigate } from 'react-router-dom';
 import {
-    GraduationCap, Plus, CreditCard, FileText, ArrowUpRight,
-    School, BookOpen, IndianRupee, Layers, RefreshCw,
-    TrendingUp, CheckCircle2, AlertCircle, Minus, UserPlus, Calendar,
+  ArrowRight,
+  BookOpen,
+  ChevronRight,
+  CreditCard,
+  FileText,
+  GraduationCap,
+  IndianRupee,
+  Layers,
+  Plus,
+  RefreshCw,
+  UserPlus,
 } from 'lucide-react';
-import { StatsCard } from '../../components/ui/StatsCard';
+import { M3Button, M3Card, M3MetricCard } from '../../components/m3/M3Components';
+import { useTopBarStore } from '../../store/topBarStore';
 import { usePermission } from '../../hooks/usePermission';
 import { useAuthStore } from '../../store/authStore';
 import apiClient from '../../api/client';
 import { formatCurrency } from '../../utils/currency';
-import { useNavigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
 
-/** Time-based greeting */
 function getGreeting() {
-    const h = new Date().getHours();
-    if (h < 12) return 'Good morning';
-    if (h < 17) return 'Good afternoon';
-    return 'Good evening';
+  const h = new Date().getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
-/** Formatted date */
 function getDateString() {
-    return new Date().toLocaleDateString('en-IN', {
-        weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-    });
+  return new Date().toLocaleDateString('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+interface DailyStudentActivity {
+  name: string;
+  admissionNumber: string;
+  enrollmentClass: string;
+  deposited: number;
+  paymentMode: string;
+  tag?: string;
 }
 
 const REFETCH_INTERVAL = 30; // seconds
 
 export function DashboardPage() {
-    const navigate = useNavigate();
-    const user = useAuthStore((s) => s.user);
-    const canCreatePayment = usePermission('CREATE_PAYMENT');
-    const canViewReport = usePermission('VIEW_REPORT');
-    const canViewStudent = usePermission('VIEW_STUDENT');
-    const canCreateStudent = usePermission('CREATE_STUDENT');
+  const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
+  const canCreatePayment = usePermission('CREATE_PAYMENT');
+  const canViewReport = usePermission('VIEW_REPORT');
+  const canViewStudent = usePermission('VIEW_STUDENT');
+  const canCreateStudent = usePermission('CREATE_STUDENT');
 
-    const [countdown, setCountdown] = useState(REFETCH_INTERVAL);
+  const [countdown, setCountdown] = useState(REFETCH_INTERVAL);
+  const setTopBar = useTopBarStore((s) => s.setConfig);
+  const resetTopBar = useTopBarStore((s) => s.reset);
 
-    const { data: dashboardRes, dataUpdatedAt } = useQuery({
-        queryKey: ['dashboard', 'stats'],
-        queryFn: () => apiClient.get('/reports/dashboard-stats'),
-        refetchInterval: REFETCH_INTERVAL * 1000,
+  const {
+    data: dashboardRes,
+    dataUpdatedAt,
+    isLoading,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ['dashboard', 'stats'],
+    queryFn: () => apiClient.get('/reports/dashboard-stats'),
+    refetchInterval: REFETCH_INTERVAL * 1000,
+  });
+
+  useEffect(() => {
+    const firstName = user?.name?.split(' ')[0] || 'Admin';
+    setTopBar({
+      title: `${getGreeting()}, ${firstName}`,
+      subtitle: getDateString(),
+      actions: (
+        <>
+          <button
+            type="button"
+            onClick={() => refetch()}
+            className="inline-flex items-center gap-2 h-9 px-3.5 rounded-full border border-outline-variant bg-surface-container-lowest text-xs font-medium text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer"
+            title="Refresh dashboard stats now"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-primary ${isFetching ? 'animate-spin' : ''}`} />
+            <span>
+              Sync in <strong className="text-on-surface tabular-nums">{countdown}s</strong>
+            </span>
+          </button>
+
+          {canCreatePayment && (
+            <M3Button variant="filled" size="sm" onClick={() => navigate('/payments')}>
+              <Plus className="w-4 h-4" />
+              <span>Collect Payment</span>
+            </M3Button>
+          )}
+        </>
+      ),
     });
+  }, [setTopBar, user?.name, isFetching, countdown, canCreatePayment, navigate, refetch]);
 
-    // Countdown timer synced to refetch interval
-    useEffect(() => {
+  useEffect(() => {
+    return () => resetTopBar();
+  }, [resetTopBar]);
+
+  useEffect(() => {
+    const updateCountdown = () => {
+      if (!dataUpdatedAt) {
         setCountdown(REFETCH_INTERVAL);
-        const timer = setInterval(() => {
-            setCountdown((c) => (c <= 1 ? REFETCH_INTERVAL : c - 1));
-        }, 1000);
-        return () => clearInterval(timer);
-    }, [dataUpdatedAt]);
+        return;
+      }
+      const elapsedSec = Math.floor((Date.now() - dataUpdatedAt) / 1000);
+      const remaining = REFETCH_INTERVAL - (elapsedSec % REFETCH_INTERVAL);
+      setCountdown(remaining === 0 ? REFETCH_INTERVAL : remaining);
+    };
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [dataUpdatedAt]);
 
-    const stats = dashboardRes?.data?.data;
-    const dailyReport = stats?.daily;
-    const totalStudents = stats?.stats?.totalStudents ?? 0;
-    const totalEnrollments = stats?.stats?.totalEnrollments ?? 0;
-    const totalClasses = stats?.stats?.totalClasses ?? 0;
+  const stats = dashboardRes?.data?.data;
+  const dailyReport = stats?.daily;
+  const totalStudents = stats?.stats?.totalStudents ?? 0;
+  const totalEnrollments = stats?.stats?.totalEnrollments ?? 0;
+  const totalClasses = stats?.stats?.totalClasses ?? 0;
+  const todayAdmissionCount = dailyReport?.newAdmissions?.total ?? 0;
 
-    // Admissions data from daily report — accessible to ALL users
-    const newAdmissions = dailyReport?.newAdmissions;
-    const todayAdmissionCount = newAdmissions?.total ?? 0;
-    // const todayAdmissionStudents: { name: string; admissionNumber: string; deposited: number; collectedBy: string }[] = newAdmissions?.students ?? [];
+  const recentActivity = useMemo<DailyStudentActivity[]>(() => {
+    const newList = ((dailyReport?.newAdmissions?.students ?? []) as DailyStudentActivity[]).map((s) => ({
+      ...s,
+      tag: 'Admission',
+    }));
+    const existingList = ((dailyReport?.existingStudentsActivity ?? []) as DailyStudentActivity[]).map((s) => ({
+      ...s,
+      tag: 'Installment',
+    }));
+    return [...newList, ...existingList].slice(0, 5);
+  }, [dailyReport]);
 
-    const summaryRows = [
-        { label: 'Total Collected', value: dailyReport?.totalCollected, color: 'var(--success)', icon: TrendingUp },
-        { label: 'Concessions Applied', value: dailyReport?.totalConcessions, color: 'var(--warning)', icon: Minus },
-        { label: 'Cancellations', value: dailyReport?.totalCancellations, color: 'var(--danger)', icon: AlertCircle },
-        { label: 'Net Receipts', value: dailyReport?.netReceipts, color: 'var(--accent)', icon: CheckCircle2 },
-    ];
+  const actionItems = [
+    {
+      label: 'Collect Fee Payment',
+      description: 'Record fee installments & print official receipt',
+      icon: CreditCard,
+      path: '/payments',
+      allowed: canCreatePayment,
+    },
+    {
+      label: 'New Student Admission',
+      description: 'Register a new student profile & enrollment',
+      icon: Plus,
+      path: '/students',
+      allowed: canCreateStudent,
+    },
+    {
+      label: 'Student Ledger',
+      description: 'Search student balances & payment history',
+      icon: Layers,
+      path: '/ledger',
+      allowed: canViewReport,
+    },
+    {
+      label: 'Financial Reports',
+      description: 'Daily collections, concessions & exports',
+      icon: FileText,
+      path: '/reports',
+      allowed: canViewReport,
+    },
+  ].filter((a) => a.allowed);
 
-    const quickActions = [
-        { label: 'Record Payment', icon: CreditCard, color: 'var(--accent)', bg: 'var(--accent-light)', path: '/payments', allowed: canCreatePayment },
-        { label: 'Add Student', icon: Plus, color: 'var(--success)', bg: 'var(--success-light)', path: '/students', allowed: canCreateStudent },
-        { label: 'View Reports', icon: FileText, color: 'var(--info)', bg: 'var(--info-light)', path: '/reports', allowed: canViewReport },
-        { label: 'Student Ledger', icon: Layers, color: 'var(--warning)', bg: 'var(--warning-light)', path: '/ledger', allowed: canViewReport },
-    ].filter((a) => a.allowed);
-
-    const stagger = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.07 } } };
-    const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0 } };
-
-    return (
-        <div style={{ maxWidth: 1400 }}>
-
-            {/* ── Greeting ─────────────────────────────────── */}
-            <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                style={{
-                    display: 'flex', alignItems: 'flex-start',
-                    justifyContent: 'space-between', gap: 16,
-                    marginBottom: 28, flexWrap: 'wrap',
-                }}
-            >
-                <div>
-                    <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.02em', lineHeight: 1.15 }}>
-                        {getGreeting()},{' '}
-                        <span style={{ color: 'var(--accent)' }}>{user?.name?.split(' ')[0]}</span>
-                    </h2>
-                    <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginTop: 5 }}>
-                        {getDateString()}
-                    </p>
-                </div>
-
-                {/* Refresh indicator */}
-                <div style={{
-                    display: 'flex', alignItems: 'center', gap: 7,
-                    padding: '6px 12px',
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '0.74rem', color: 'var(--text-muted)',
-                    fontWeight: 500,
-                    boxShadow: 'var(--shadow-xs)',
-                }}>
-                    <RefreshCw size={12} style={{ color: 'var(--accent)' }} />
-                    <span>Auto-refresh in <strong style={{ color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>{countdown}s</strong></span>
-                </div>
-            </motion.div>
-
-            {/* ── Today's Admissions — Quick Summary + Link ── */}
-            <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.1 }}
-                style={{ marginBottom: 24 }}
-            >
-                <div
-                    className="admissions-summary-card"
-                    onClick={() => navigate('/admissions')}
-                    style={{ cursor: 'pointer', transition: 'all 0.2s' }}
-                    onMouseEnter={(e) => { e.currentTarget.style.boxShadow = '0 6px 24px rgba(99,102,241,0.15)'; e.currentTarget.style.transform = 'translateY(-2px)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.boxShadow = ''; e.currentTarget.style.transform = ''; }}
-                >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <div style={{
-                                width: 40, height: 40,
-                                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                                borderRadius: 10,
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                boxShadow: '0 4px 12px rgba(99,102,241,0.3)',
-                            }}>
-                                <UserPlus size={20} color="#fff" />
-                            </div>
-                            <div>
-                                <div style={{ fontSize: '0.9375rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-                                    Today's Admissions
-                                </div>
-                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                                    <Calendar size={10} />
-                                    {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
-                                </div>
-                            </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                            <div style={{ textAlign: 'right' }}>
-                                <div style={{
-                                    fontSize: '2rem', fontWeight: 900, lineHeight: 1,
-                                    color: todayAdmissionCount > 0 ? '#6366f1' : 'var(--text-muted)',
-                                }}>
-                                    {todayAdmissionCount}
-                                </div>
-                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600, marginTop: 2 }}>
-                                    new {todayAdmissionCount === 1 ? 'student' : 'students'}
-                                </div>
-                            </div>
-                            <ArrowUpRight size={18} color="#6366f1" style={{ flexShrink: 0 }} />
-                        </div>
-                    </div>
-                </div>
-            </motion.div>
-
-            {/* ── Stats Cards ──────────────────────────────── */}
-            <motion.div
-                variants={stagger} initial="hidden" animate="show"
-                className="stats-grid"
-                style={{ marginBottom: 24 }}
-            >
-                {canViewReport && (
-                    <motion.div variants={item}>
-                        <StatsCard
-                            title="Today's Collected"
-                            value={dailyReport?.totalCollected ?? 0}
-                            icon={IndianRupee}
-                            color="emerald"
-                            isCurrency
-                            subtitle={`Net: ${formatCurrency(dailyReport?.netReceipts ?? 0)}`}
-                        />
-                    </motion.div>
-                )}
-                {canViewReport && (
-                    <motion.div variants={item}>
-                        <StatsCard
-                            title="Ledger Entries Today"
-                            value={dailyReport?.entryCount ?? 0}
-                            icon={Layers}
-                            color="indigo"
-                            subtitle="All credit & debit events"
-                        />
-                    </motion.div>
-                )}
-                {canViewStudent && (
-                    <motion.div variants={item}>
-                        <StatsCard
-                            title="Total Students"
-                            value={totalStudents}
-                            icon={GraduationCap}
-                            color="blue"
-                            subtitle="Registered in system"
-                        />
-                    </motion.div>
-                )}
-                {canViewReport && (
-                    <motion.div variants={item}>
-                        <StatsCard
-                            title="Active Classes"
-                            value={totalClasses}
-                            icon={School}
-                            color="amber"
-                            subtitle="Current academic year"
-                        />
-                    </motion.div>
-                )}
-                {canViewReport && (
-                    <motion.div variants={item}>
-                        <StatsCard
-                            title="Total Enrollments"
-                            value={totalEnrollments}
-                            icon={BookOpen}
-                            color="purple"
-                            subtitle="Active student placements"
-                        />
-                    </motion.div>
-                )}
-            </motion.div>
-
-            {/* ── Quick Actions + Summary ──────────────────── */}
-            <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.3 }}
-                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, marginBottom: 24 }}
-            >
-                {/* Quick Actions */}
-                {quickActions.length > 0 && (
-                    <div className="card" style={{ padding: 20 }}>
-                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 14 }}>
-                            Quick Actions
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 10 }}>
-                            {quickActions.map((a) => (
-                                <button
-                                    key={a.path}
-                                    onClick={() => navigate(a.path)}
-                                    style={{
-                                        display: 'flex', flexDirection: 'column', alignItems: 'center',
-                                        gap: 8, padding: '14px 10px',
-                                        background: a.bg,
-                                        border: `1px solid ${a.color}22`,
-                                        borderRadius: 'var(--radius-md)',
-                                        cursor: 'pointer',
-                                        transition: 'all var(--transition-base)',
-                                        fontFamily: 'var(--font-sans)',
-                                    }}
-                                    onMouseEnter={(e) => { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = 'var(--shadow-md)'; }}
-                                    onMouseLeave={(e) => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = ''; }}
-                                >
-                                    <div style={{
-                                        width: 36, height: 36,
-                                        background: `${a.color}18`,
-                                        borderRadius: 'var(--radius-sm)',
-                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                    }}>
-                                        <a.icon size={17} color={a.color} />
-                                    </div>
-                                    <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--text-secondary)', textAlign: 'center', lineHeight: 1.3 }}>
-                                        {a.label}
-                                    </span>
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                )}
-
-                {/* Today's Financial Summary */}
-                {canViewReport && dailyReport && (
-                    <div className="card" style={{ padding: 20 }}>
-                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 14 }}>
-                            Today's Summary
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                            {summaryRows.map((row) => (
-                                <div
-                                    key={row.label}
-                                    style={{
-                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                                        padding: '10px 12px',
-                                        background: 'var(--bg-subtle)',
-                                        borderRadius: 'var(--radius-sm)',
-                                    }}
-                                >
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                        <div style={{
-                                            width: 26, height: 26,
-                                            background: `${row.color}18`,
-                                            borderRadius: 6,
-                                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                        }}>
-                                            <row.icon size={13} color={row.color} />
-                                        </div>
-                                        <span style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', fontWeight: 500 }}>
-                                            {row.label}
-                                        </span>
-                                    </div>
-                                    <span style={{ fontSize: '0.9375rem', fontWeight: 700, color: row.color, fontVariantNumeric: 'tabular-nums' }}>
-                                        {formatCurrency(row.value ?? 0)}
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                )}
-            </motion.div>
-
-            {/* ── Reports CTA ──────────────────────────────── */}
-            {canViewReport && (
-                <motion.div
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.45 }}
-                >
-                    <div
-                        className="card card-interactive"
-                        style={{
-                            padding: 20,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 16,
-                            background: 'var(--bg-subtle)',
-                            borderColor: 'var(--border)',
-                            cursor: 'pointer',
-                        }}
-                        onClick={() => navigate('/reports')}
-                    >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                            <div style={{
-                                width: 40, height: 40,
-                                background: 'var(--accent-light)',
-                                borderRadius: 'var(--radius-sm)',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            }}>
-                                <FileText size={18} color="var(--accent)" />
-                            </div>
-                            <div>
-                                <div style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                                    Full Financial Reports
-                                </div>
-                                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                                    View daily collections, enrollment ledgers, and outstanding balances
-                                </div>
-                            </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--accent)', fontSize: '0.8125rem', fontWeight: 600, flexShrink: 0 }}>
-                            View Reports
-                            <ArrowUpRight size={15} />
-                        </div>
-                    </div>
-                </motion.div>
-            )}
+  return (
+    <div className="max-w-[1600px] mx-auto space-y-4">
+      {isLoading ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {[...Array(4)].map((_, i) => (
+              <div key={i} className="h-[92px] rounded-2xl bg-surface-container animate-pulse" />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 h-72 rounded-2xl bg-surface-container animate-pulse" />
+            <div className="lg:col-span-5 h-72 rounded-2xl bg-surface-container animate-pulse" />
+          </div>
         </div>
-    );
+      ) : (
+        <>
+          {/* ── 4-Column Disciplined M3 Metric Grid ── */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {canViewReport && (
+              <M3MetricCard
+                label="Today's Collections"
+                value={formatCurrency(dailyReport?.totalCollected ?? 0)}
+                caption={`Net receipts: ${formatCurrency(dailyReport?.netReceipts ?? 0)}`}
+                icon={IndianRupee}
+                tone="primary"
+                badge="Today"
+              />
+            )}
+
+            <M3MetricCard
+              label="Today's Admissions"
+              value={todayAdmissionCount}
+              caption={todayAdmissionCount === 1 ? 'New admission today' : 'New admissions today'}
+              icon={UserPlus}
+              onClick={() => navigate('/admissions')}
+              trailing={<ArrowRight className="w-4 h-4 text-primary shrink-0 mb-0.5" />}
+            />
+
+            {canViewReport && (
+              <M3MetricCard
+                label="Active Enrollments"
+                value={totalEnrollments.toLocaleString()}
+                caption={`Across ${totalClasses} active classes`}
+                icon={BookOpen}
+              />
+            )}
+
+            {canViewStudent && (
+              <M3MetricCard
+                label="Registered Students"
+                value={totalStudents.toLocaleString()}
+                caption={`${dailyReport?.entryCount ?? 0} ledger entries today`}
+                icon={GraduationCap}
+              />
+            )}
+          </div>
+
+          {/* ── Main M3 Workspace: Financial Breakdown + Quick Navigation ── */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left Column (7/12): Daily Ledger Summary */}
+            {canViewReport && dailyReport && (
+              <div className="lg:col-span-7 space-y-4">
+                <M3Card variant="elevated" className="p-4 sm:p-5">
+                  <div className="flex items-center justify-between gap-3 mb-3.5">
+                    <div>
+                      <h2 className="text-sm sm:text-base font-semibold text-on-surface">
+                        Daily Financial Summary
+                      </h2>
+                      <p className="text-xs text-on-surface-variant mt-0.5">
+                        Ledger totals recorded today
+                      </p>
+                    </div>
+                    <M3Button variant="text" size="sm" onClick={() => navigate('/reports')}>
+                      <span>View Reports</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </M3Button>
+                  </div>
+
+                  {/* Primary Net Metric Today */}
+                  <div className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50 mb-4 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-xs font-medium text-on-surface-variant">
+                        Net Receipts Today
+                      </span>
+                      <div className="text-xl sm:text-2xl font-bold text-on-surface tabular-nums mt-0.5">
+                        {formatCurrency(dailyReport.netReceipts ?? 0)}
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-primary-container text-on-primary-container">
+                      {dailyReport.entryCount ?? 0} entries today
+                    </span>
+                  </div>
+
+                  {/* M3 Hairline Divider List */}
+                  <div className="divide-y divide-outline-variant/60">
+                    <div className="flex items-center justify-between py-3 text-sm">
+                      <span className="text-on-surface-variant">Gross Fee Collected</span>
+                      <span className="font-semibold text-on-surface tabular-nums">
+                        {formatCurrency(dailyReport.totalCollected ?? 0)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-3 text-sm">
+                      <span className="text-on-surface-variant">Concessions Applied</span>
+                      <span className="font-semibold text-on-surface tabular-nums">
+                        {formatCurrency(dailyReport.totalConcessions ?? 0)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-3 text-sm">
+                      <span className="text-on-surface-variant">Cancellations / Reversals</span>
+                      <span
+                        className={`font-semibold tabular-nums ${
+                          (dailyReport.totalCancellations ?? 0) > 0
+                            ? 'text-error'
+                            : 'text-on-surface'
+                        }`}
+                      >
+                        {formatCurrency(dailyReport.totalCancellations ?? 0)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-3 text-sm">
+                      <span className="text-on-surface-variant">Total Ledger Entries</span>
+                      <span className="font-semibold text-on-surface tabular-nums">
+                        {dailyReport.entryCount ?? 0}
+                      </span>
+                    </div>
+                  </div>
+                </M3Card>
+
+                {/* Recent Payments Today (if any) */}
+                {recentActivity.length > 0 && (
+                  <M3Card variant="outlined" className="p-5 sm:p-6">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <h2 className="text-base font-semibold text-on-surface">
+                        Today&apos;s Activity
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/admissions')}
+                        className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        View all
+                      </button>
+                    </div>
+                    <div className="divide-y divide-outline-variant/60">
+                      {recentActivity.map((item, idx) => (
+                        <div
+                          key={`${item.admissionNumber}-${idx}`}
+                          className="flex items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-on-surface truncate">
+                              {item.name}
+                            </div>
+                            <div className="text-xs text-on-surface-variant mt-0.5 truncate">
+                              {item.enrollmentClass} · {item.tag} · {item.paymentMode}
+                            </div>
+                          </div>
+                          <span className="text-sm font-semibold text-on-surface tabular-nums shrink-0">
+                            {formatCurrency(item.deposited ?? 0)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </M3Card>
+                )}
+              </div>
+            )}
+
+            {/* Right Column (5/12): M3 Action List */}
+            {actionItems.length > 0 && (
+              <M3Card
+                variant="elevated"
+                className={`${canViewReport && dailyReport ? 'lg:col-span-5' : 'lg:col-span-12'} p-5 sm:p-6`}
+              >
+                <h2 className="text-base font-semibold text-on-surface mb-1">
+                  Quick Navigation
+                </h2>
+                <p className="text-xs text-on-surface-variant mb-4">
+                  Jump directly to core finance workflows
+                </p>
+
+                <div className="divide-y divide-outline-variant/60">
+                  {actionItems.map((action) => (
+                    <button
+                      key={action.path}
+                      type="button"
+                      onClick={() => navigate(action.path)}
+                      className="w-full flex items-center justify-between gap-3 py-3.5 text-left group hover:bg-surface-container-low/80 -mx-2 px-2 rounded-xl transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-surface-container flex items-center justify-center text-on-surface-variant group-hover:bg-primary-container group-hover:text-on-primary-container transition-colors shrink-0">
+                          <action.icon className="w-[18px] h-[18px]" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-on-surface">
+                            {action.label}
+                          </div>
+                          <div className="text-xs text-on-surface-variant truncate mt-0.5">
+                            {action.description}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-on-surface-variant group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </M3Card>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }

@@ -3,6 +3,13 @@ import mongoose, { Document, Schema, Types } from 'mongoose';
 export type EnrollmentStatus = 'ONGOING' | 'COMPLETED' | 'CANCELLED';
 export type ConcessionType = 'PERCENTAGE' | 'FLAT' | 'NONE';
 
+export interface IAccountSettlement {
+    reason: string;
+    unpaidAmountAtSettlement: number;
+    settledAt: Date;
+    settledBy: Types.ObjectId;
+}
+
 export interface IEnrollment extends Document {
     _id: Types.ObjectId;
     studentId: Types.ObjectId;
@@ -13,10 +20,21 @@ export interface IEnrollment extends Document {
     concessionValue: number;
     netFee: number;
     status: EnrollmentStatus;
+    accountSettlement: IAccountSettlement | null;
     createdBy: Types.ObjectId;
     createdAt: Date;
     updatedAt: Date;
 }
+
+const AccountSettlementSchema = new Schema<IAccountSettlement>(
+    {
+        reason: { type: String, required: true, trim: true, maxlength: 500 },
+        unpaidAmountAtSettlement: { type: Number, required: true, min: 0 },
+        settledAt: { type: Date, required: true },
+        settledBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    },
+    { _id: false }
+);
 
 const EnrollmentSchema = new Schema<IEnrollment>(
     {
@@ -64,6 +82,10 @@ const EnrollmentSchema = new Schema<IEnrollment>(
             enum: ['ONGOING', 'COMPLETED', 'CANCELLED'] satisfies EnrollmentStatus[],
             default: 'ONGOING',
             index: true,
+        },
+        accountSettlement: {
+            type: AccountSettlementSchema,
+            default: null,
         },
         createdBy: {
             type: Schema.Types.ObjectId,

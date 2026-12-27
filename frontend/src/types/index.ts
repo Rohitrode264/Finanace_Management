@@ -133,6 +133,42 @@ export interface InstallmentPlan {
     amount: number;
 }
 
+export type ProgramAccountStatus =
+    | 'ACTIVE'
+    | 'NO_EXPIRY'
+    | 'EXPIRED_SETTLED'
+    | 'EXPIRED_CLOSED_WITH_REASON'
+    | 'EXPIRED_PENDING_CLEARANCE';
+
+export interface PublicProgramAccountSummary {
+    classId: string;
+    expiresAt: string | null;
+    isExpired: boolean;
+    status: ProgramAccountStatus;
+    includedInAccounts: boolean;
+    totalStudents: number;
+    paidStudents: number;
+    unpaidStudents: number;
+    unsettledStudents: number;
+    settledUnpaidStudents: number;
+    closedAt: string | null;
+    closureNote: string | null;
+    inclusionReason: string | null;
+}
+
+export interface ProgramAccountSummary extends PublicProgramAccountSummary {
+    totalNetFee: number;
+    totalCollected: number;
+    totalOutstanding: number;
+    unsettledOutstanding: number;
+}
+
+export interface AccountsClosure {
+    closedAt: string;
+    closedBy: string;
+    note: string;
+}
+
 export interface AcademicClass {
     _id: string;
     templateId: string | ClassTemplate;
@@ -140,10 +176,46 @@ export interface AcademicClass {
     section: string;
     totalFee: number;
     installmentPlan: InstallmentPlan[];
+    expiresAt?: string | null;
+    accountsClosure?: AccountsClosure | null;
+    accountSummary?: PublicProgramAccountSummary;
     isActive: boolean;
     createdBy: string;
     createdAt: string;
     updatedAt: string;
+}
+
+export interface AccountSettlement {
+    reason: string;
+    unpaidAmountAtSettlement: number;
+    settledAt: string;
+    settledBy: string;
+}
+
+export interface SettlementPreviewStudent {
+    enrollmentId: string;
+    studentId: string;
+    name: string;
+    admissionNumber: string;
+    phone: string;
+    studentStatus: StudentStatus;
+    netFee: number;
+    paid: number;
+    outstanding: number;
+    accountSettlement: {
+        reason: string;
+        unpaidAmountAtSettlement: number;
+        settledAt: string;
+    } | null;
+}
+
+export interface ClassSettlementPreview {
+    classId: string;
+    className: string;
+    academicYear: string;
+    section: string;
+    summary: ProgramAccountSummary;
+    unpaidStudents: SettlementPreviewStudent[];
 }
 
 // ── Enrollment ────────────────────────────────────────────────────────────────
@@ -161,6 +233,7 @@ export interface Enrollment {
     concessionValue: number;
     netFee: number;
     status: EnrollmentStatus;
+    accountSettlement?: AccountSettlement | null;
     outstandingBalance?: number;   // computed, returned by GET /enrollments/:id
     createdBy: string;
     createdAt: string;

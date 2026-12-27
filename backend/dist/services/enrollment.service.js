@@ -8,6 +8,7 @@ const enrollment_repository_1 = require("../repositories/enrollment.repository")
 const AcademicClass_model_1 = require("../models/AcademicClass.model");
 const Student_model_1 = require("../models/Student.model");
 const audit_service_1 = require("./audit.service");
+const programAccounts_service_1 = require("./programAccounts.service");
 const mongoose_1 = require("mongoose");
 const Enrollment_model_1 = require("../models/Enrollment.model");
 const ledger_service_1 = require("./ledger.service");
@@ -27,6 +28,9 @@ class EnrollmentService {
             throw new Error('AcademicClass not found');
         if (!academicClass.isActive)
             throw new Error('Cannot enroll in an inactive class');
+        if ((0, programAccounts_service_1.isProgramExpired)(academicClass.expiresAt)) {
+            throw new Error(`Cannot enroll: this program expired on ${(0, programAccounts_service_1.formatShortDateLabel)(academicClass.expiresAt)}. Extend its expiration date first.`);
+        }
         // Check for duplicate enrollment
         const existing = await enrollmentRepo.findByStudentAndYear(params.studentId, academicClass.academicYear);
         if (existing) {
@@ -125,6 +129,9 @@ class EnrollmentService {
             throw new Error('Target class not found');
         if (!targetClass.isActive)
             throw new Error('Target class is not active');
+        if ((0, programAccounts_service_1.isProgramExpired)(targetClass.expiresAt)) {
+            throw new Error(`Cannot transfer into an expired program (ended on ${(0, programAccounts_service_1.formatShortDateLabel)(targetClass.expiresAt)}).`);
+        }
         // ── Check student not already in target class ────────────────────────
         const existing = await Enrollment_model_1.Enrollment.findOne({
             studentId: sourceEnrollment.studentId,

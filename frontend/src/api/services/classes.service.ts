@@ -1,40 +1,57 @@
 import apiClient from '../client';
-import type { AcademicClass, ClassTemplate, Board, ApiResponse } from '../../types';
+import type {
+    AcademicClass,
+    ApiResponse,
+    Board,
+    ClassSettlementPreview,
+    ClassTemplate,
+} from '../../types';
 
 export const classesService = {
     // ── Class Templates ──────────────────────────────────────────────────────
-    // GET /classes/templates — list all templates
     listTemplates: () =>
         apiClient.get<ApiResponse<ClassTemplate[]>>('/classes/templates'),
 
-    // POST /classes/templates — body: { grade, stream, board }
     createTemplate: (data: { grade: string; stream?: string | null; board: Board }) =>
         apiClient.post<ApiResponse<ClassTemplate>>('/classes/templates', data),
 
-    // GET /classes/sessions — list all unique academic years
     listSessions: () =>
         apiClient.get<ApiResponse<string[]>>('/classes/sessions'),
 
     // ── Academic Classes ─────────────────────────────────────────────────────
-    // GET /classes?year=<academicYear>
     listClasses: (academicYear: string) =>
         apiClient.get<ApiResponse<AcademicClass[]>>('/classes', { params: { year: academicYear } }),
 
-    // GET /classes/:id
     getClass: (id: string) =>
         apiClient.get<ApiResponse<AcademicClass>>(`/classes/${id}`),
 
-    // POST /classes — body: { templateId, academicYear, section, totalFee, installmentPlan }
     createClass: (data: {
         templateId: string;
         academicYear: string;
         section: string;
         totalFee: number;
+        expiresAt: string;
         installmentPlan: Array<{ installmentNo: number; dueDate: string; amount: number }>;
     }) => apiClient.post<ApiResponse<AcademicClass>>('/classes', data),
 
-    // DELETE /classes/:id
+    updateExpiration: (id: string, expiresAt: string) =>
+        apiClient.patch<ApiResponse<AcademicClass>>(`/classes/${id}/expiration`, { expiresAt }),
+
+    getSettlementPreview: (id: string) =>
+        apiClient.get<ApiResponse<ClassSettlementPreview>>(`/classes/${id}/settlement-preview`),
+
+    settleAccounts: (
+        id: string,
+        data: {
+            settlements?: Array<{ enrollmentId: string; reason: string }>;
+            defaultReason?: string;
+            closureNote?: string;
+        }
+    ) => apiClient.post<ApiResponse<AcademicClass>>(`/classes/${id}/settle-accounts`, data),
+
+    reopenAccounts: (id: string) =>
+        apiClient.post<ApiResponse<AcademicClass>>(`/classes/${id}/reopen-accounts`),
+
     deleteClass: (id: string) =>
         apiClient.delete<ApiResponse<{ message: string }>>(`/classes/${id}`),
 };
-

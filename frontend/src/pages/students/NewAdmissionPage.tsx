@@ -1,696 +1,1025 @@
-import { useState, useEffect } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import {
-    ChevronLeft, ChevronRight, GraduationCap,
-    Info, User, Tag, CheckCircle, Printer, Search
-} from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { PageHeader } from '../../components/ui/PageHeader';
+import toast from 'react-hot-toast';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  GraduationCap,
+  Info,
+  Printer,
+  Search,
+  Tag,
+  User,
+} from 'lucide-react';
+import { M3Button, M3Card } from '../../components/m3/M3Components';
+import { useTopBarStore } from '../../store/topBarStore';
 import { usePermission } from '../../hooks/usePermission';
 import { studentsService } from '../../api/services/students.service';
 import { enrollmentService } from '../../api/services/enrollment.service';
 import { classesService } from '../../api/services/classes.service';
-import type { AcademicClass, ClassTemplate } from '../../types';
 import { formatCurrency } from '../../utils/currency';
-import toast from 'react-hot-toast';
+import type { AcademicClass, ClassTemplate, Student } from '../../types';
 
-// Detect CET class by checking if the rendered class label contains 'CET'
-// e.g. "Class 11 & 12 CET" → true
 const isCETClass = (cls: AcademicClass): boolean => {
-    const t = typeof cls.templateId === 'object' ? cls.templateId as ClassTemplate : null;
-    if (!t) return false;
-    const label = `Class ${t.grade}${t.stream ? ` ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''}`;
-    return label.toUpperCase().includes('CET');
+  const t = typeof cls.templateId === 'object' ? (cls.templateId as ClassTemplate) : null;
+  if (!t) return false;
+  const label = `Class ${t.grade}${t.stream ? ` ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''}`;
+  return label.toUpperCase().includes('CET');
 };
 
 const CURRENT_YEAR = `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`;
 
 const studentSchema = z.object({
-    admissionNumber: z.string().optional().or(z.literal('')),
-    firstName: z.string().min(1, 'First name required').max(100),
-    lastName: z.string().min(1, 'Last name required').max(100),
-    dob: z.string().optional(),
-    phone: z.string().min(10, "Father's phone must be 10 digits"),
-    motherPhone: z.string().min(10, "Mother's phone must be 10 digits").optional().or(z.literal('')),
-    email: z.string().email('Invalid email format').optional().or(z.literal('')),
-    fatherName: z.string().min(1, "Father's name required").max(100),
-    motherName: z.string().max(100).optional().or(z.literal('')),
-    schoolName: z.string().max(200).optional().or(z.literal('')),
-    bloodGroup: z.string().optional(),
-    address: z.object({
-        street: z.string().optional(),
-        city: z.string().optional(),
-        state: z.string().optional(),
-        zipCode: z.string().optional(),
-    }).optional(),
-    history: z.object({
-        previousSchool: z.string().optional(),
-        percentage: z.string().optional(),
-        yearPassout: z.string().optional(),
-        extraNote: z.string().optional(),
-    }).optional(),
-    whatsappNumber: z.string().optional().or(z.literal('')),
-    cetBucket: z.enum(['PCM', 'PCB']).optional().or(z.literal('')),
+  admissionNumber: z.string().optional().or(z.literal('')),
+  firstName: z.string().min(1, 'First name is required').max(100),
+  lastName: z.string().min(1, 'Last name is required').max(100),
+  dob: z.string().optional(),
+  phone: z.string().min(10, "Father's phone must be 10 digits"),
+  motherPhone: z.string().min(10, "Mother's phone must be 10 digits").optional().or(z.literal('')),
+  email: z.string().email('Invalid email format').optional().or(z.literal('')),
+  fatherName: z.string().min(1, "Father's name is required").max(100),
+  motherName: z.string().max(100).optional().or(z.literal('')),
+  schoolName: z.string().max(200).optional().or(z.literal('')),
+  bloodGroup: z.string().optional(),
+  address: z
+    .object({
+      street: z.string().optional(),
+      city: z.string().optional(),
+      state: z.string().optional(),
+      zipCode: z.string().optional(),
+    })
+    .optional(),
+  history: z
+    .object({
+      previousSchool: z.string().optional(),
+      percentage: z.string().optional(),
+      yearPassout: z.string().optional(),
+      extraNote: z.string().optional(),
+    })
+    .optional(),
+  whatsappNumber: z.string().optional().or(z.literal('')),
+  cetBucket: z.enum(['PCM', 'PCB']).optional().or(z.literal('')),
 });
 
 type StudentForm = z.infer<typeof studentSchema>;
 
-const formatName = (name: string) => {
-    if (!name) return '';
-    return name
-        .trim()
-        .toLowerCase()
-        .split(/\s+/)
-        .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-        .join(' ');
+const formatName = (name: string): string => {
+  if (!name) return '';
+  return name
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
 };
 
+function getApiErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object' && 'response' in err) {
+    const resp = (err as { response?: { data?: { error?: string; message?: string } } }).response;
+    if (resp?.data?.error) return resp.data.error;
+    if (resp?.data?.message) return resp.data.message;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+const INPUT_BASE =
+  'w-full h-10 px-3.5 rounded-xl bg-surface-container border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/65 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 transition-all';
+
 export function NewAdmissionPage() {
-    const qc = useQueryClient();
-    const navigate = useNavigate();
-    const [enrollYear, setEnrollYear] = useState(CURRENT_YEAR);
-    const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const setTopBar = useTopBarStore((s) => s.setConfig);
+  const resetTopBar = useTopBarStore((s) => s.reset);
 
-    const { register, handleSubmit, formState: { errors }, getValues, trigger, setValue } = useForm<StudentForm>({
-        resolver: zodResolver(studentSchema),
-        defaultValues: { email: '', bloodGroup: '', phone: '', motherPhone: '', whatsappNumber: '', cetBucket: undefined, address: { street: '', city: '', state: '', zipCode: '' } }
-    });
+  const [selectedSessionOverride, setSelectedSessionOverride] = useState<string | null>(null);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [createdStudentId, setCreatedStudentId] = useState<string | null>(null);
 
-    const [createdStudentId, setCreatedStudentId] = useState<string | null>(null);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [concessionType, setConcessionType] = useState<'NONE' | 'PERCENTAGE' | 'FLAT'>('NONE');
+  const [concessionValue, setConcessionValue] = useState<number>(0);
+  const [concessionReason, setConcessionReason] = useState('');
 
-    // Removed preemptive admission ID generation to prevent concurrent conflicting IDs, 
-    // it will be generated safely by the backend during submission.
+  const canCreate = usePermission('CREATE_STUDENT');
 
-    const [selectedClassId, setSelectedClassId] = useState<string>('');
-    const [concessionType, setConcessionType] = useState<'NONE' | 'PERCENTAGE' | 'FLAT'>('NONE');
-    const [concessionValue, setConcessionValue] = useState<number>(0);
-    const [concessionReason, setConcessionReason] = useState<string>('');
+  const {
+    register,
+    control,
+    handleSubmit,
+    formState: { errors },
+    getValues,
+    trigger,
+    setValue,
+    reset,
+  } = useForm<StudentForm>({
+    resolver: zodResolver(studentSchema),
+    defaultValues: {
+      email: '',
+      bloodGroup: '',
+      phone: '',
+      motherPhone: '',
+      whatsappNumber: '',
+      cetBucket: undefined,
+      address: { street: '', city: '', state: '', zipCode: '' },
+    },
+  });
 
-    const canCreate = usePermission('CREATE_STUDENT');
+  const watchedFirstName = useWatch({ control, name: 'firstName' });
+  const watchedLastName = useWatch({ control, name: 'lastName' });
 
-    const { data: classesRes, isLoading: classesLoading } = useQuery({
-        queryKey: ['classes-for-admission', enrollYear],
-        queryFn: () => classesService.listClasses(enrollYear),
-    });
-    const classes: AcademicClass[] = (classesRes?.data?.data as AcademicClass[] | undefined) ?? [];
+  const { data: sessionsRes } = useQuery({
+    queryKey: ['unique-sessions'],
+    queryFn: () => classesService.listSessions(),
+  });
+  const sessions: string[] = sessionsRes?.data?.data ?? [];
 
-    // Derive CET status from the selected class's template stream
-    const selectedClass = classes.find(c => c._id === selectedClassId);
-    const isCET = selectedClass ? isCETClass(selectedClass) : false;
+  const defaultSession =
+    sessions.length > 0
+      ? sessions.includes(CURRENT_YEAR)
+        ? CURRENT_YEAR
+        : sessions[0]
+      : CURRENT_YEAR;
+  const enrollYear = selectedSessionOverride ?? defaultSession;
 
-    // Clear CET fields when a non-CET class is selected
-    useEffect(() => {
-        if (!isCET) {
-            setValue('whatsappNumber', '');
-            setValue('cetBucket', undefined);
-        }
-    }, [isCET, setValue]);
+  const { data: classesRes, isLoading: classesLoading } = useQuery({
+    queryKey: ['classes-for-admission', enrollYear],
+    queryFn: () => classesService.listClasses(enrollYear),
+  });
+  const classes: AcademicClass[] = classesRes?.data?.data ?? [];
 
-    const { data: sessionsRes } = useQuery({
-        queryKey: ['unique-sessions'],
-        queryFn: () => classesService.listSessions(),
-    });
-    const sessions: string[] = sessionsRes?.data?.data || [];
+  const selectedClass = classes.find((c) => c._id === selectedClassId);
+  const isCET = selectedClass ? isCETClass(selectedClass) : false;
 
-    // Automatically select the first available session once active courses load
-    useEffect(() => {
-        if (sessions && sessions.length > 0) {
-            const defaultSession = sessions.includes(CURRENT_YEAR) ? CURRENT_YEAR : sessions[0];
-            setEnrollYear(defaultSession);
-        }
-    }, [sessions]);
-
-
-    const { data: schoolsRes } = useQuery({
-        queryKey: ['unique-schools'],
-        queryFn: () => studentsService.getSchools(),
-    });
-    const uniqueSchools = schoolsRes?.data?.data || [];
-
-    const { data: citiesRes } = useQuery({
-        queryKey: ['unique-cities'],
-        queryFn: () => studentsService.getCities(),
-    });
-    const uniqueCities = citiesRes?.data?.data || [];
-
-    const { data: statesRes } = useQuery({
-        queryKey: ['unique-states'],
-        queryFn: () => studentsService.getStates(),
-    });
-    const uniqueStates = statesRes?.data?.data || [];
-
-    const admissionMutation = useMutation({
-        mutationFn: async (studentData: StudentForm) => {
-            const formattedData = {
-                ...studentData,
-                admissionNumber: studentData.admissionNumber?.trim() || '',
-                firstName: formatName(studentData.firstName),
-                lastName: formatName(studentData.lastName),
-                fatherName: formatName(studentData.fatherName),
-                motherName: studentData.motherName ? formatName(studentData.motherName) : '',
-                phone: studentData.phone.trim(),
-                motherPhone: studentData.motherPhone ? studentData.motherPhone.trim() : '',
-                whatsappNumber: studentData.whatsappNumber ? studentData.whatsappNumber.trim() : '',
-                cetBucket: studentData.cetBucket,
-            };
-
-            const studentRes = await studentsService.create(formattedData as any);
-            const newStudentId = studentRes.data?.data?._id;
-            if (!newStudentId) throw new Error('Failed to create student record');
-
-            if (formattedData.schoolName) qc.invalidateQueries({ queryKey: ['unique-schools'] });
-            if (formattedData.address?.city) qc.invalidateQueries({ queryKey: ['unique-cities'] });
-            if (formattedData.address?.state) qc.invalidateQueries({ queryKey: ['unique-states'] });
-
-            if (selectedClassId) {
-                const enrollRes = await enrollmentService.enroll({
-                    studentId: newStudentId,
-                    academicClassId: selectedClassId,
-                });
-                const enrollmentId = enrollRes.data?.data?._id;
-
-                if (enrollmentId && concessionType !== 'NONE' && concessionValue > 0) {
-                    await enrollmentService.applyConcession(enrollmentId, {
-                        concessionType: concessionType as 'PERCENTAGE' | 'FLAT',
-                        concessionValue,
-                        reason: concessionReason || 'Admissions standard concession',
-                    });
-                }
-            }
-            return newStudentId;
-        },
-        onSuccess: (data) => {
-            qc.invalidateQueries({ queryKey: ['students'] });
-            toast.success('Admissions process completed successfully');
-            setCreatedStudentId(data);
-            setWizardStep(4 as any);
-        },
-        onError: (e: any) => toast.error(e?.response?.data?.error ?? 'Admissions process failed midway'),
-    });
-
-    const handleWizardNext = async () => {
-        if (wizardStep === 1) {
-            if (isCET) {
-                await trigger(['whatsappNumber', 'cetBucket']);
-                const whatsapp = getValues('whatsappNumber');
-                const bucket = getValues('cetBucket');
-                if (!whatsapp || !bucket) {
-                    toast.error('WhatsApp Number and CET Bucket are required for CET students.');
-                    return;
-                }
-            }
-            handleSubmit(() => setWizardStep(2))();
-        } else if (wizardStep === 2) {
-            setWizardStep(3);
-        }
-    };
-
-    const templateLabel = (cls: AcademicClass) => {
-        const t = typeof cls.templateId === 'object' ? cls.templateId as ClassTemplate : null;
-        if (t) return `Class ${t.grade}${t.stream ? ` – ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''}`;
-        return `Class ID: ${cls._id}`;
-    };
-
-    if (!canCreate) {
-        return (
-            <div className="">
-                <div style={{ textAlign: 'center', padding: '64px 0' }}>
-                    <h3 style={{ color: 'var(--danger)' }}>Access Denied</h3>
-                    <p style={{ color: 'var(--text-muted)' }}>You don't have permission to perform new admissions.</p>
-                    <button className="btn-secondary" onClick={() => navigate('/students')} style={{ marginTop: 24 }}>
-                        Back to Students
-                    </button>
-                </div>
-            </div>
-        );
+  useEffect(() => {
+    if (!isCET) {
+      setValue('whatsappNumber', '');
+      setValue('cetBucket', undefined);
     }
+  }, [isCET, setValue]);
 
+  const { data: schoolsRes } = useQuery({
+    queryKey: ['unique-schools'],
+    queryFn: () => studentsService.getSchools(),
+  });
+  const uniqueSchools = schoolsRes?.data?.data ?? [];
+
+  const { data: citiesRes } = useQuery({
+    queryKey: ['unique-cities'],
+    queryFn: () => studentsService.getCities(),
+  });
+  const uniqueCities = citiesRes?.data?.data ?? [];
+
+  const { data: statesRes } = useQuery({
+    queryKey: ['unique-states'],
+    queryFn: () => studentsService.getStates(),
+  });
+  const uniqueStates = statesRes?.data?.data ?? [];
+
+  const admissionMutation = useMutation({
+    mutationFn: async (studentData: StudentForm) => {
+      const formattedData: Partial<Student> = {
+        admissionNumber: studentData.admissionNumber?.trim() || '',
+        firstName: formatName(studentData.firstName),
+        lastName: formatName(studentData.lastName),
+        dob: studentData.dob || undefined,
+        fatherName: formatName(studentData.fatherName),
+        motherName: studentData.motherName ? formatName(studentData.motherName) : '',
+        phone: studentData.phone.trim(),
+        motherPhone: studentData.motherPhone ? studentData.motherPhone.trim() : '',
+        email: studentData.email || undefined,
+        schoolName: studentData.schoolName || undefined,
+        bloodGroup: studentData.bloodGroup || undefined,
+        address: studentData.address,
+        history: studentData.history,
+        whatsappNumber: studentData.whatsappNumber ? studentData.whatsappNumber.trim() : '',
+        cetBucket: studentData.cetBucket === 'PCM' || studentData.cetBucket === 'PCB'
+          ? studentData.cetBucket
+          : undefined,
+      };
+
+      const studentRes = await studentsService.create(formattedData);
+      const newStudentId = studentRes.data?.data?._id;
+      if (!newStudentId) throw new Error('Failed to create student record');
+
+      if (formattedData.schoolName) qc.invalidateQueries({ queryKey: ['unique-schools'] });
+      if (formattedData.address?.city) qc.invalidateQueries({ queryKey: ['unique-cities'] });
+      if (formattedData.address?.state) qc.invalidateQueries({ queryKey: ['unique-states'] });
+
+      if (selectedClassId) {
+        const enrollRes = await enrollmentService.enroll({
+          studentId: newStudentId,
+          academicClassId: selectedClassId,
+        });
+        const enrollmentId = enrollRes.data?.data?._id;
+
+        if (enrollmentId && concessionType !== 'NONE' && concessionValue > 0) {
+          await enrollmentService.applyConcession(enrollmentId, {
+            concessionType,
+            concessionValue,
+            reason: concessionReason || 'Admissions standard concession',
+          });
+        }
+      }
+      return newStudentId;
+    },
+    onSuccess: (newId) => {
+      qc.invalidateQueries({ queryKey: ['students'] });
+      qc.invalidateQueries({ queryKey: ['all-enrollments'] });
+      qc.invalidateQueries({ queryKey: ['admissions-daily'] });
+      toast.success('Admission completed successfully');
+      setCreatedStudentId(newId);
+      setWizardStep(4);
+    },
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, 'Admission failed midway')),
+  });
+
+  const handleStep1Next = async () => {
+    if (isCET) {
+      await trigger(['whatsappNumber', 'cetBucket']);
+      const whatsapp = getValues('whatsappNumber');
+      const bucket = getValues('cetBucket');
+      if (!whatsapp || !bucket) {
+        toast.error('WhatsApp Number and CET Bucket are required for CET students.');
+        return;
+      }
+    }
+    handleSubmit(() => setWizardStep(2))();
+  };
+
+  const templateLabel = (cls: AcademicClass) => {
+    const t = typeof cls.templateId === 'object' ? (cls.templateId as ClassTemplate) : null;
+    if (t) {
+      return `Class ${t.grade}${t.stream ? ` · ${t.stream}` : ''}${t.board ? ` (${t.board})` : ''}`;
+    }
+    return `Class ID: ${cls._id.slice(-6)}`;
+  };
+
+  useEffect(() => {
+    setTopBar({
+      title: 'New Admission',
+      subtitle: 'Register a student profile, assign their academic class, and configure fee concessions',
+      actions: (
+        <M3Button variant="outlined" size="sm" onClick={() => navigate('/students')}>
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Students</span>
+        </M3Button>
+      ),
+    });
+  }, [setTopBar, navigate]);
+
+  useEffect(() => {
+    return () => resetTopBar();
+  }, [resetTopBar]);
+
+  if (!canCreate) {
     return (
-        <div className="" style={{ margin: '0 auto' }}>
-            <PageHeader
-                title="New Student Admission"
-                subtitle="Complete the 3-step wizard to admit a new student into the system."
-                backPath="/students"
-            />
-
-            <div className="admission-grid-layout" style={{ marginTop: 24 }}>
-                {/* Left Column: Form Content */}
-                <div className="card admission-form-card" style={{ position: 'relative' }}>
-                    {/* Progress Header */}
-                    <div style={{ display: 'flex', gap: 12, marginBottom: 40 }}>
-                        {[1, 2, 3].map(step => (
-                            <div key={step} style={{ flex: 1 }}>
-                                <div style={{
-                                    height: 4, borderRadius: 2,
-                                    background: wizardStep >= step ? 'var(--accent)' : 'var(--bg-muted)',
-                                    marginBottom: 12
-                                }} />
-                                <div className="step-label" style={{
-                                    fontSize: '0.7rem',
-                                    fontWeight: 800,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.05em',
-                                    color: wizardStep === step ? 'var(--accent)' : 'var(--text-muted)'
-                                }}>
-                                    <span className="step-num">Step {step}:</span> {step === 1 ? 'Details' : step === 2 ? 'Course' : 'Concession'}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-
-                    {/* Step Content */}
-                    <AnimatePresence mode="wait">
-                        {wizardStep === 1 && (
-                            <motion.div
-                                key="step1"
-                                initial={{ opacity: 0, x: -20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: 20 }}
-                            >
-                                <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: 24 }}>Personal Details</h3>
-                                <form onSubmit={e => { e.preventDefault(); handleWizardNext(); }}>
-                                    <div className="form-grid">
-                                        <div style={{ gridColumn: 'span 1' }}>
-                                            <label className="form-label">Admission Number</label>
-                                            <input
-                                                className="form-input"
-                                                value="Generated upon Submission"
-                                                readOnly
-                                                style={{ background: 'var(--bg-subtle)', cursor: 'not-allowed', fontWeight: 800, color: 'var(--text-muted)' }}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">Date of Birth</label>
-                                            <input type="date" {...register('dob')} className="form-input" />
-                                        </div>
-
-                                        <div>
-                                            <label className="form-label">First Name *</label>
-                                            <input {...register('firstName')} className={`form-input ${errors.firstName ? 'error' : ''}`} placeholder="First name" />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">Last Name *</label>
-                                            <input {...register('lastName')} className={`form-input ${errors.lastName ? 'error' : ''}`} placeholder="Last name" />
-                                        </div>
-
-                                        <div>
-                                            <label className="form-label">Father's Name *</label>
-                                            <input {...register('fatherName')} className={`form-input ${errors.fatherName ? 'error' : ''}`} placeholder="Father's full name" />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">Contact Phone *</label>
-                                            <input {...register('phone')} className={`form-input ${errors.phone ? 'error' : ''}`} placeholder="Primary 10-digit number" />
-                                        </div>
-
-                                        <div>
-                                            <label className="form-label">Mother's Name</label>
-                                            <input {...register('motherName')} className="form-input" placeholder="Mother's full name" />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">Mother's Phone</label>
-                                            <input {...register('motherPhone')} className="form-input" placeholder="Secondary 10-digit number" />
-                                        </div>
-
-                                        <div style={{ gridColumn: '1 / -1' }}>
-                                            <label className="form-label">Email</label>
-                                            <input {...register('email')} className="form-input" placeholder="student@example.com" />
-                                        </div>
-
-                                        <div style={{ gridColumn: '1 / -1' }}>
-                                            <label className="form-label">Current School</label>
-                                            <datalist id="schools-list">
-                                                {uniqueSchools.map((s: string) => <option key={s} value={s} />)}
-                                            </datalist>
-                                            <input {...register('schoolName')} list="schools-list" className="form-input" placeholder="Name of the current school" />
-                                        </div>
-
-                                        <div>
-                                            <label className="form-label">City</label>
-                                            <datalist id="cities-list">
-                                                {uniqueCities.map((c: string) => <option key={c} value={c} />)}
-                                            </datalist>
-                                            <input {...register('address.city')} list="cities-list" className="form-input" placeholder="e.g. Nagpur" />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">State</label>
-                                            <datalist id="states-list">
-                                                {uniqueStates.map((s: string) => <option key={s} value={s} />)}
-                                            </datalist>
-                                            <input {...register('address.state')} list="states-list" className="form-input" placeholder="e.g. Maharashtra" />
-                                        </div>
-
-                                    </div>
-
-                                    <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', marginTop: 40, paddingTop: 24, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
-                                        <button type="button" className="btn-secondary" onClick={() => navigate('/students')} style={{ flex: '1 1 auto', justifyContent: 'center' }}>Cancel</button>
-                                        <button type="submit" className="btn-primary" style={{ flex: '1 1 auto', justifyContent: 'center' }}>Next: Course Selection <ChevronRight size={16} /></button>
-                                    </div>
-                                </form>
-                            </motion.div>
-                        )}
-
-                        {wizardStep === 2 && (
-                            <motion.div
-                                key="step2"
-                                initial={{ opacity: 0, x: 20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -20 }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 24, gap: 16, flexWrap: 'wrap' }}>
-                                    <div>
-                                        <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: 4 }}>Assign Course</h3>
-                                        <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>Select the class for the academic session.</p>
-                                    </div>
-                                                                         <div style={{ minWidth: 200 }}>
-                                        <label className="form-label" style={{ fontSize: '0.7rem', marginBottom: 4 }}>Academic Session</label>
-                                        {sessions.length === 0 ? (
-                                            <select className="form-select" disabled style={{ height: 40, fontSize: '0.9rem', fontWeight: 600 }}>
-                                                <option value="">No Sessions Available</option>
-                                            </select>
-                                        ) : (
-                                            <select
-                                                className="form-select"
-                                                value={enrollYear}
-                                                onChange={e => { setEnrollYear(e.target.value); setSelectedClassId(''); }}
-                                                style={{ height: 40, fontSize: '0.9rem', fontWeight: 600 }}
-                                            >
-                                                {sessions.map(year => (
-                                                    <option key={year} value={year}>{year}</option>
-                                                ))}
-                                            </select>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div style={{ display: 'grid', gap: 12, maxHeight: 400, overflowY: 'auto', paddingRight: 8 }} className="custom-scrollbar">
-                                    {classesLoading ? (
-                                        [1, 2, 3].map(i => (
-                                            <div key={i} className="skeleton" style={{ height: 80, borderRadius: 16 }} />
-                                        ))
-                                    ) : (
-                                        classes.map(cls => (
-                                            <div
-                                                key={cls._id}
-                                                onClick={() => setSelectedClassId(cls._id)}
-                                                style={{
-                                                    padding: '20px',
-                                                    borderRadius: 16,
-                                                    border: '2px solid',
-                                                    borderColor: selectedClassId === cls._id ? 'var(--accent)' : 'var(--border)',
-                                                    background: selectedClassId === cls._id ? 'var(--accent-light)' : 'var(--bg-surface)',
-                                                    cursor: 'pointer',
-                                                    display: 'flex',
-                                                    justifyContent: 'space-between',
-                                                    alignItems: 'center',
-                                                    transition: 'all 0.2s',
-                                                    boxShadow: selectedClassId === cls._id ? '0 4px 12px rgba(99, 102, 241, 0.12)' : 'none'
-                                                }}
-                                            >
-                                                <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-                                                    <div style={{ 
-                                                        width: 44, height: 44, borderRadius: 12, 
-                                                        background: selectedClassId === cls._id ? 'var(--accent)' : 'var(--bg-subtle)',
-                                                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                        color: selectedClassId === cls._id ? '#fff' : 'var(--accent)'
-                                                    }}>
-                                                        <GraduationCap size={20} />
-                                                    </div>
-                                                    <div>
-                                                        <div style={{ fontWeight: 700, fontSize: '1.05rem', color: selectedClassId === cls._id ? 'var(--accent)' : 'var(--text-primary)' }}>{templateLabel(cls)}</div>
-                                                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-muted)', marginTop: 4, display: 'flex', gap: 12 }}>
-                                                            <span>Section: <strong style={{ color: 'var(--text-secondary)' }}>{cls.section}</strong></span>
-                                                            <span>Session: <strong style={{ color: 'var(--text-secondary)' }}>{cls.academicYear}</strong></span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div style={{ textAlign: 'right' }}>
-                                                    <div style={{ fontSize: '1.125rem', fontWeight: 800, color: 'var(--success)' }}>{formatCurrency(cls.totalFee)}</div>
-                                                    <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 700 }}>Total Program Fee</div>
-                                                </div>
-                                            </div>
-                                        ))
-                                    )}
-
-                                    {!classesLoading && classes.length === 0 && (
-                                        <div style={{ textAlign: 'center', padding: '48px 24px', background: 'var(--bg-subtle)', borderRadius: 20, border: '1px dashed var(--border)' }}>
-                                            <Search size={32} style={{ color: 'var(--text-muted)', marginBottom: 16, opacity: 0.5 }} />
-                                            <h4 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>No Classes Found</h4>
-                                            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', maxWidth: 300, margin: '0 auto' }}>
-                                                There are no active classes created for the <strong>{enrollYear}</strong> session. Try another year or create a class first.
-                                            </p>
-                                        </div>
-                                    )}
-                                </div>
-
-                                {/* CET-specific fields: appear automatically when a CET class is selected */}
-                                {isCET && (
-                                    <div style={{
-                                        marginTop: 24,
-                                        borderRadius: 16,
-                                        border: '1.5px solid var(--accent)',
-                                        overflow: 'hidden',
-                                    }}>
-                                        {/* Header */}
-                                        <div style={{
-                                            display: 'flex', alignItems: 'flex-start', gap: 14,
-                                            padding: '16px 20px',
-                                            background: 'linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(139,92,246,0.08) 100%)',
-                                            borderBottom: '1px solid rgba(99,102,241,0.2)',
-                                        }}>
-                                            <div style={{
-                                                width: 36, height: 36, borderRadius: 10, flexShrink: 0,
-                                                background: 'var(--accent)', display: 'flex',
-                                                alignItems: 'center', justifyContent: 'center',
-                                            }}>
-                                                <GraduationCap size={18} color="#fff" />
-                                            </div>
-                                            <div>
-                                                <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-primary)', marginBottom: 3 }}>
-                                                    Learning Portal Access
-                                                </div>
-                                                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                                                    These details are required to activate this student's account on the <strong>NCP Learning Portal</strong>. The WhatsApp number is used for OTP-based login, and the subject bucket determines their course access.
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {/* Fields */}
-                                        <div className="form-grid" style={{ padding: '20px' }}>
-                                            <div>
-                                                <label className="form-label">WhatsApp Number *</label>
-                                                <input
-                                                    {...register('whatsappNumber')}
-                                                    className={`form-input ${errors.whatsappNumber ? 'error' : ''}`}
-                                                    placeholder="10-digit number (used for OTP login)"
-                                                />
-                                                {errors.whatsappNumber && (
-                                                    <span style={{ color: 'var(--danger)', fontSize: '0.75rem', marginTop: 4, display: 'block' }}>
-                                                        {errors.whatsappNumber.message}
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <div>
-                                                <label className="form-label">Subject Bucket *</label>
-                                                <select
-                                                    {...register('cetBucket')}
-                                                    className={`form-select ${errors.cetBucket ? 'error' : ''}`}
-                                                >
-                                                    <option value="">Select subject group</option>
-                                                    <option value="PCM">PCM — Physics, Chemistry & Maths</option>
-                                                    <option value="PCB">PCB — Physics, Chemistry & Biology</option>
-                                                </select>
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
-
-                                <div style={{ display: 'flex', gap: 12, justifyContent: 'space-between', marginTop: 40, paddingTop: 24, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
-                                    <button type="button" className="btn-secondary" onClick={() => setWizardStep(1)} style={{ flex: '1 1 auto', justifyContent: 'center' }}><ChevronLeft size={16} /> Back</button>
-                                    <div style={{ display: 'flex', gap: 12, flex: '1 1 auto', flexWrap: 'wrap' }}>
-                                        <button type="button" className="btn-ghost" onClick={() => { setSelectedClassId(''); setWizardStep(3); }} style={{ flex: '1 1 auto', justifyContent: 'center' }}>Skip Course</button>
-                                        <button
-                                            type="button"
-                                            className="btn-primary"
-                                            onClick={async () => {
-                                                if (isCET) {
-                                                    await trigger(['whatsappNumber', 'cetBucket']);
-                                                    const whatsapp = getValues('whatsappNumber');
-                                                    const bucket = getValues('cetBucket');
-                                                    if (!whatsapp || !bucket) {
-                                                        toast.error('WhatsApp Number and CET Bucket are required for CET students.');
-                                                        return;
-                                                    }
-                                                }
-                                                setWizardStep(3);
-                                            }}
-                                            style={{ flex: '1 1 auto', justifyContent: 'center' }}
-                                            disabled={!selectedClassId && !enrollYear}
-                                        >
-                                            Next: Concession <ChevronRight size={16} />
-                                        </button>
-                                    </div>
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {wizardStep === 3 && (
-                            <motion.div
-                                key="step3"
-                                initial={{ opacity: 0, x: 20 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -20 }}
-                            >
-                                <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: 8 }}>Financial Concession</h3>
-                                <p style={{ color: 'var(--text-muted)', marginBottom: 24, fontSize: '0.875rem' }}>Apply any discount or scholarship to the selected course fees.</p>
-
-                                <div className="card" style={{ padding: 24, background: 'var(--bg-subtle)', border: 'none', marginBottom: 24 }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
-                                        <span style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>Student Name:</span>
-                                        <span style={{ fontWeight: 700 }}>{getValues('firstName')} {getValues('lastName')}</span>
-                                    </div>
-                                    {selectedClassId && (
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                            <span style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>Enrollment Fee:</span>
-                                            <span style={{ fontWeight: 800, color: 'var(--accent)' }}>{formatCurrency(classes.find(c => c._id === selectedClassId)?.totalFee ?? 0)}</span>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="form-group">
-                                    <label className="form-label">Concession Type</label>
-                                    <select
-                                        value={concessionType}
-                                        onChange={e => { setConcessionType(e.target.value as any); setConcessionValue(0); }}
-                                        className="form-select"
-                                    >
-                                        <option value="NONE">No Concession</option>
-                                        <option value="PERCENTAGE">Percentage (%)</option>
-                                        <option value="FLAT">Flat Amount (₹)</option>
-                                    </select>
-                                </div>
-
-                                {concessionType !== 'NONE' && (
-                                    <div className="form-grid" style={{ marginTop: 20 }}>
-                                        <div>
-                                            <label className="form-label">{concessionType === 'PERCENTAGE' ? 'Discount Percentage' : 'Discount Amount'}</label>
-                                            <input
-                                                type="number"
-                                                className="form-input"
-                                                value={concessionValue}
-                                                onChange={e => setConcessionValue(parseFloat(e.target.value))}
-                                                placeholder={concessionType === 'PERCENTAGE' ? "%" : "₹"}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="form-label">Reason (Optional)</label>
-                                            <input
-                                                type="text"
-                                                className="form-input"
-                                                value={concessionReason}
-                                                onChange={e => setConcessionReason(e.target.value)}
-                                                placeholder="e.g. Scholarship"
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-
-                                <div style={{ display: 'flex', gap: 12, justifyContent: 'space-between', marginTop: 40, paddingTop: 24, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
-                                    <button type="button" className="btn-secondary" onClick={() => setWizardStep(2)} style={{ flex: '1 1 auto', justifyContent: 'center' }}><ChevronLeft size={16} /> Back</button>
-                                    <button
-                                        type="button"
-                                        className="btn-primary"
-                                        style={{ paddingRight: 32, paddingLeft: 32, flex: '1 1 auto', justifyContent: 'center' }}
-                                        onClick={() => admissionMutation.mutate(getValues())}
-                                        disabled={admissionMutation.isPending || (concessionType !== 'NONE' && !concessionValue)}
-                                    >
-                                        {admissionMutation.isPending ? 'Finalizing...' : 'Complete Admission'}
-                                    </button>
-                                </div>
-                            </motion.div>
-                        )}
-                        {wizardStep === 4 && (
-                            <motion.div
-                                key="step4"
-                                initial={{ opacity: 0, scale: 0.95 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                style={{ textAlign: 'center', padding: '40px 0' }}
-                            >
-                                <div style={{ width: 80, height: 80, background: 'var(--success-light)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px', color: 'var(--success)' }}>
-                                    <CheckCircle size={40} />
-                                </div>
-                                <h3 style={{ fontSize: '1.5rem', fontWeight: 800, marginBottom: 12 }}>Admission Successful</h3>
-                                <p style={{ color: 'var(--text-muted)', marginBottom: 32, fontSize: '0.9375rem' }}>
-                                    {getValues('firstName')} {getValues('lastName')} has been successfully enrolled.
-                                </p>
-
-                                <div style={{ display: 'flex', gap: 16, justifyContent: 'center', flexWrap: 'wrap' }}>
-                                    <button 
-                                        type="button" 
-                                        className="btn-primary"
-                                        onClick={() => window.open(`/students/${createdStudentId}/print`, '_blank')}
-                                    >
-                                        <Printer size={16} /> Print Admission Form
-                                    </button>
-                                    <button type="button" className="btn-secondary" onClick={() => navigate('/students')}>
-                                        Go to Students List
-                                    </button>
-                                </div>
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-                </div>
-
-                {/* Right Column: Summary/Help */}
-                <div>
-                    <div className="card" style={{ padding: 24 }}>
-                        <h4 style={{ fontSize: '0.875rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: 20 }}>Admission Summary</h4>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--bg-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                    <User size={18} color="var(--accent)" />
-                                </div>
-                                <div>
-                                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 700 }}>STUDENT</div>
-                                    <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>{getValues('firstName') || '—'} {getValues('lastName') || ''}</div>
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--bg-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                    <GraduationCap size={18} color="var(--success)" />
-                                </div>
-                                <div>
-                                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 700 }}>COURSE</div>
-                                    <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>{selectedClassId ? templateLabel(classes.find(c => c._id === selectedClassId)!) : 'Not Selected'}</div>
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--bg-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                    <Tag size={18} color="var(--warning)" />
-                                </div>
-                                <div>
-                                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 700 }}>CONCESSION</div>
-                                    <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>{concessionType === 'NONE' ? 'None' : concessionType === 'PERCENTAGE' ? `${concessionValue}% Off` : `₹${concessionValue} Flat`}</div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style={{ marginTop: 24, padding: 16, background: 'var(--bg-subtle)', borderRadius: 12, borderLeft: '3px solid var(--info)' }}>
-                            <div style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--info)', marginBottom: 4 }}>
-                                <Info size={14} />
-                                <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>Note</span>
-                            </div>
-                            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-                                Admission record will be created immediately. Ledger entries and concession will be applied as credit entries.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            </div>
+      <M3Card variant="outlined" className="p-10 text-center space-y-3 max-w-lg mx-auto">
+        <h3 className="text-base font-bold text-error">Access Denied</h3>
+        <p className="text-xs text-on-surface-variant">
+          You do not have permission to perform new student admissions.
+        </p>
+        <div className="pt-2">
+          <M3Button variant="tonal" size="sm" onClick={() => navigate('/students')}>
+            Back to Students
+          </M3Button>
         </div>
+      </M3Card>
     );
+  }
+
+  const wizardSteps = [
+    { step: 1 as const, label: 'Student Details', detail: watchedFirstName ? `${watchedFirstName} ${watchedLastName ?? ''}`.trim() : 'Personal & family' },
+    { step: 2 as const, label: 'Assign Course', detail: selectedClass ? templateLabel(selectedClass) : 'Class & session' },
+    { step: 3 as const, label: 'Concession', detail: concessionType === 'NONE' ? 'Standard fee' : concessionType === 'PERCENTAGE' ? `${concessionValue}% off` : `${formatCurrency(concessionValue)} off` },
+  ];
+
+  const baseFee = selectedClass?.totalFee ?? 0;
+  const concessionAmount =
+    concessionType === 'PERCENTAGE'
+      ? (baseFee * (concessionValue || 0)) / 100
+      : concessionType === 'FLAT'
+      ? concessionValue || 0
+      : 0;
+  const netPayable = Math.max(0, baseFee - concessionAmount);
+
+  return (
+    <div className="space-y-4">
+      {/* Google Material 3 Step Progression Band */}
+      {wizardStep < 4 && (
+        <div className="w-full">
+          <div className="hidden sm:grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-surface-container border border-outline-variant/45">
+            {wizardSteps.map((item) => {
+              const isDone = wizardStep > item.step;
+              const isActive = wizardStep === item.step;
+              const clickable = isDone;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  disabled={!clickable}
+                  onClick={() => clickable && setWizardStep(item.step)}
+                  className={`relative flex items-center gap-3 px-4 py-2.5 rounded-xl text-left transition-all ${
+                    isActive
+                      ? 'bg-surface-container-lowest shadow-xs ring-1 ring-outline-variant/60'
+                      : clickable
+                      ? 'hover:bg-surface-container-lowest/65 cursor-pointer'
+                      : 'cursor-default'
+                  }`}
+                >
+                  <span
+                    className={`w-7 h-7 rounded-full text-xs font-bold inline-flex items-center justify-center shrink-0 ${
+                      isActive
+                        ? 'bg-primary text-on-primary shadow-2xs'
+                        : isDone
+                        ? 'bg-primary-container text-on-primary-container'
+                        : 'bg-surface-container-high text-on-surface-variant/80'
+                    }`}
+                  >
+                    {isDone ? <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> : item.step}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className={`text-xs font-semibold truncate ${isActive ? 'text-primary' : 'text-on-surface'}`}>
+                      {item.label}
+                    </div>
+                    <div className="text-[11px] text-on-surface-variant truncate">{item.detail}</div>
+                  </div>
+                  {isActive && <span className="absolute inset-x-4 bottom-0 h-[2.5px] rounded-full bg-primary" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="sm:hidden rounded-2xl bg-surface-container-lowest border border-outline-variant/55 p-3.5 space-y-2.5 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[11px] font-bold">
+                  Step {wizardStep} of 3
+                </span>
+                <span className="text-sm font-bold text-on-surface">
+                  {wizardSteps[wizardStep - 1]?.label}
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {wizardSteps.map((item) => (
+                <div
+                  key={item.step}
+                  className={`h-1.5 rounded-full transition-colors ${
+                    wizardStep === item.step
+                      ? 'bg-primary'
+                      : wizardStep > item.step
+                      ? 'bg-primary/45'
+                      : 'bg-surface-container-high'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Main Wizard Card */}
+        <div className="lg:col-span-8">
+          <M3Card variant="elevated" className="p-5 sm:p-6">
+            {wizardStep === 1 && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleStep1Next();
+                }}
+                className="space-y-6"
+              >
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">Personal &amp; Guardian Details</h2>
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Required fields are marked with *. Admission ID is auto-generated on submit.
+                  </p>
+                </div>
+
+                <div className="space-y-5">
+                  {/* Section 1 */}
+                  <div className="space-y-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                      Student Identity
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Admission Number
+                        </label>
+                        <input
+                          value="Auto-generated on submit"
+                          readOnly
+                          className="w-full h-10 px-3.5 rounded-xl bg-surface-container-low border border-outline-variant/60 text-xs font-semibold text-on-surface-variant cursor-not-allowed"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Date of Birth
+                        </label>
+                        <input type="date" {...register('dob')} className={INPUT_BASE} />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          First Name *
+                        </label>
+                        <input
+                          {...register('firstName')}
+                          placeholder="First name"
+                          className={`${INPUT_BASE} ${errors.firstName ? 'border-error' : ''}`}
+                        />
+                        {errors.firstName && (
+                          <p className="text-xs text-error mt-1">{errors.firstName.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Last Name *
+                        </label>
+                        <input
+                          {...register('lastName')}
+                          placeholder="Last name"
+                          className={`${INPUT_BASE} ${errors.lastName ? 'border-error' : ''}`}
+                        />
+                        {errors.lastName && (
+                          <p className="text-xs text-error mt-1">{errors.lastName.message}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2 */}
+                  <div className="space-y-3 pt-4 border-t border-outline-variant/45">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                      Parent &amp; Contact Information
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Father&apos;s Name *
+                        </label>
+                        <input
+                          {...register('fatherName')}
+                          placeholder="Father's full name"
+                          className={`${INPUT_BASE} ${errors.fatherName ? 'border-error' : ''}`}
+                        />
+                        {errors.fatherName && (
+                          <p className="text-xs text-error mt-1">{errors.fatherName.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Contact Phone *
+                        </label>
+                        <input
+                          {...register('phone')}
+                          inputMode="numeric"
+                          placeholder="Primary 10-digit number"
+                          className={`${INPUT_BASE} ${errors.phone ? 'border-error' : ''}`}
+                        />
+                        {errors.phone && (
+                          <p className="text-xs text-error mt-1">{errors.phone.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Mother&apos;s Name
+                        </label>
+                        <input
+                          {...register('motherName')}
+                          placeholder="Mother's full name"
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Mother&apos;s Phone
+                        </label>
+                        <input
+                          {...register('motherPhone')}
+                          inputMode="numeric"
+                          placeholder="Secondary 10-digit number"
+                          className={`${INPUT_BASE} ${errors.motherPhone ? 'border-error' : ''}`}
+                        />
+                        {errors.motherPhone && (
+                          <p className="text-xs text-error mt-1">{errors.motherPhone.message}</p>
+                        )}
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Email
+                        </label>
+                        <input
+                          {...register('email')}
+                          placeholder="student@example.com"
+                          className={`${INPUT_BASE} ${errors.email ? 'border-error' : ''}`}
+                        />
+                        {errors.email && (
+                          <p className="text-xs text-error mt-1">{errors.email.message}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 3 */}
+                  <div className="space-y-3 pt-4 border-t border-outline-variant/45">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                      School &amp; Location
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Current School
+                        </label>
+                        <datalist id="schools-list">
+                          {uniqueSchools.map((s) => (
+                            <option key={s} value={s} />
+                          ))}
+                        </datalist>
+                        <input
+                          {...register('schoolName')}
+                          list="schools-list"
+                          placeholder="Name of current school"
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          City
+                        </label>
+                        <datalist id="cities-list">
+                          {uniqueCities.map((c) => (
+                            <option key={c} value={c} />
+                          ))}
+                        </datalist>
+                        <input
+                          {...register('address.city')}
+                          list="cities-list"
+                          placeholder="e.g. Nagpur"
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          State
+                        </label>
+                        <datalist id="states-list">
+                          {uniqueStates.map((s) => (
+                            <option key={s} value={s} />
+                          ))}
+                        </datalist>
+                        <input
+                          {...register('address.state')}
+                          list="states-list"
+                          placeholder="e.g. Maharashtra"
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-4 border-t border-outline-variant/50">
+                  <M3Button variant="outlined" type="button" onClick={() => navigate('/students')}>
+                    Cancel
+                  </M3Button>
+                  <M3Button variant="filled" type="submit">
+                    <span>Next: Course Selection</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </M3Button>
+                </div>
+              </form>
+            )}
+
+            {wizardStep === 2 && (
+              <div className="space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-on-surface">Assign Course</h2>
+                    <p className="text-xs text-on-surface-variant mt-0.5">
+                      Select the academic class and program for {enrollYear}.
+                    </p>
+                  </div>
+                  <div className="w-full sm:w-48">
+                    <label className="block text-[11px] font-semibold text-on-surface-variant mb-1">
+                      Academic Session
+                    </label>
+                    <select
+                      value={enrollYear}
+                      disabled={sessions.length === 0}
+                      onChange={(e) => {
+                        setSelectedSessionOverride(e.target.value);
+                        setSelectedClassId('');
+                      }}
+                      className={INPUT_BASE}
+                    >
+                      {sessions.length === 0 ? (
+                        <option value="">No Sessions</option>
+                      ) : (
+                        sessions.map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                  {classesLoading ? (
+                    Array.from({ length: 3 }).map((_, i) => (
+                      <div key={i} className="h-20 rounded-2xl bg-surface-container animate-pulse" />
+                    ))
+                  ) : classes.length === 0 ? (
+                    <div className="p-8 text-center rounded-2xl bg-surface-container-low border border-dashed border-outline-variant">
+                      <Search className="w-7 h-7 text-on-surface-variant/50 mx-auto mb-2" />
+                      <div className="text-sm font-bold text-on-surface">No Classes Found</div>
+                      <p className="text-xs text-on-surface-variant mt-1">
+                        No active classes exist for <strong>{enrollYear}</strong>. Pick another session
+                        or skip course assignment.
+                      </p>
+                    </div>
+                  ) : (
+                    classes.map((cls) => {
+                      const picked = selectedClassId === cls._id;
+                      const isExpired = Boolean(cls.accountSummary?.isExpired);
+                      return (
+                        <button
+                          key={cls._id}
+                          type="button"
+                          disabled={isExpired}
+                          onClick={() => !isExpired && setSelectedClassId(cls._id)}
+                          className={`w-full p-4 rounded-2xl border text-left flex items-center justify-between gap-4 transition-all ${
+                            isExpired
+                              ? 'opacity-55 cursor-not-allowed bg-surface-container border-outline-variant/40'
+                              : picked
+                              ? 'bg-primary-container/40 border-primary ring-1 ring-primary/25 cursor-pointer'
+                              : 'bg-surface-container-low/70 border-outline-variant/65 hover:bg-surface-container cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <div
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                picked
+                                  ? 'bg-primary text-on-primary'
+                                  : 'bg-surface-container-high text-primary'
+                              }`}
+                            >
+                              <GraduationCap className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div
+                                className={`text-sm font-bold truncate ${
+                                  picked ? 'text-primary' : 'text-on-surface'
+                                }`}
+                              >
+                                {templateLabel(cls)}
+                              </div>
+                              <div className="text-xs text-on-surface-variant mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  Section <strong>{cls.section}</strong> · Session{' '}
+                                  <strong>{cls.academicYear}</strong>
+                                </span>
+                                {isExpired && (
+                                  <span className="inline-flex px-1.5 py-0.5 rounded-full bg-error-container text-on-error-container text-[10px] font-bold">
+                                    Expired
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-base font-bold text-tertiary tabular-nums">
+                              {formatCurrency(cls.totalFee)}
+                            </div>
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                              Program Fee
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* CET Portal Activation Section */}
+                {isCET && (
+                  <div className="rounded-2xl border border-primary/35 overflow-hidden bg-surface-container-lowest">
+                    <div className="p-4 bg-primary-container/45 border-b border-primary/20 flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0">
+                        <GraduationCap className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-bold text-on-surface">
+                          Learning Portal Access (CET)
+                        </div>
+                        <p className="text-xs text-on-surface-variant mt-0.5 leading-relaxed">
+                          Required for OTP-based login and subject access on the NCP Learning Portal.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          WhatsApp Number *
+                        </label>
+                        <input
+                          {...register('whatsappNumber')}
+                          inputMode="numeric"
+                          placeholder="10-digit OTP number"
+                          className={`${INPUT_BASE} ${errors.whatsappNumber ? 'border-error' : ''}`}
+                        />
+                        {errors.whatsappNumber && (
+                          <p className="text-xs text-error mt-1">{errors.whatsappNumber.message}</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Subject Bucket *
+                        </label>
+                        <select
+                          {...register('cetBucket')}
+                          className={`${INPUT_BASE} ${errors.cetBucket ? 'border-error' : ''}`}
+                        >
+                          <option value="">Select subject group</option>
+                          <option value="PCM">PCM — Physics, Chemistry &amp; Maths</option>
+                          <option value="PCB">PCB — Physics, Chemistry &amp; Biology</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-4 border-t border-outline-variant/50">
+                  <M3Button variant="outlined" type="button" onClick={() => setWizardStep(1)}>
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Back</span>
+                  </M3Button>
+                  <div className="flex items-center gap-2 sm:justify-end">
+                    <M3Button
+                      variant="text"
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassId('');
+                        setWizardStep(3);
+                      }}
+                    >
+                      Skip Course
+                    </M3Button>
+                    <M3Button
+                      variant="filled"
+                      type="button"
+                      disabled={!selectedClassId && !enrollYear}
+                      onClick={async () => {
+                        if (isCET) {
+                          await trigger(['whatsappNumber', 'cetBucket']);
+                          const whatsapp = getValues('whatsappNumber');
+                          const bucket = getValues('cetBucket');
+                          if (!whatsapp || !bucket) {
+                            toast.error(
+                              'WhatsApp Number and CET Bucket are required for CET students.'
+                            );
+                            return;
+                          }
+                        }
+                        setWizardStep(3);
+                      }}
+                    >
+                      <span>Next: Concession</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </M3Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 3 && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">Financial Concession</h2>
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Apply an optional scholarship or fee discount before completing admission.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/50 space-y-2 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-on-surface-variant">Student Name</span>
+                    <strong className="text-on-surface">
+                      {getValues('firstName')} {getValues('lastName')}
+                    </strong>
+                  </div>
+                  {selectedClass && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-on-surface-variant">Course Fee</span>
+                        <strong className="text-on-surface tabular-nums">
+                          {formatCurrency(baseFee)}
+                        </strong>
+                      </div>
+                      <div className="flex justify-between pt-2 border-t border-outline-variant/45">
+                        <span className="text-on-surface-variant font-semibold">Net Payable</span>
+                        <strong className="text-primary text-sm tabular-nums">
+                          {formatCurrency(netPayable)}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                      Concession Type
+                    </label>
+                    <select
+                      value={concessionType}
+                      onChange={(e) => {
+                        setConcessionType(e.target.value as 'NONE' | 'PERCENTAGE' | 'FLAT');
+                        setConcessionValue(0);
+                      }}
+                      className={INPUT_BASE}
+                    >
+                      <option value="NONE">No Concession</option>
+                      <option value="PERCENTAGE">Percentage (%)</option>
+                      <option value="FLAT">Flat Amount (₹)</option>
+                    </select>
+                  </div>
+
+                  {concessionType !== 'NONE' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          {concessionType === 'PERCENTAGE' ? 'Discount (%)' : 'Discount Amount (₹)'}
+                        </label>
+                        <input
+                          type="number"
+                          value={concessionValue || ''}
+                          onChange={(e) => setConcessionValue(parseFloat(e.target.value) || 0)}
+                          placeholder={concessionType === 'PERCENTAGE' ? 'e.g. 10' : 'e.g. 5000'}
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-on-surface-variant mb-1.5">
+                          Reason (optional)
+                        </label>
+                        <input
+                          value={concessionReason}
+                          onChange={(e) => setConcessionReason(e.target.value)}
+                          placeholder="e.g. Merit Scholarship"
+                          className={INPUT_BASE}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-2.5 pt-4 border-t border-outline-variant/50">
+                  <M3Button variant="outlined" type="button" onClick={() => setWizardStep(2)}>
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Back</span>
+                  </M3Button>
+                  <M3Button
+                    variant="filled"
+                    type="button"
+                    disabled={
+                      admissionMutation.isPending || (concessionType !== 'NONE' && concessionValue <= 0)
+                    }
+                    onClick={() => admissionMutation.mutate(getValues())}
+                  >
+                    <span>
+                      {admissionMutation.isPending ? 'Finalizing Admission...' : 'Complete Admission'}
+                    </span>
+                  </M3Button>
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 4 && (
+              <div className="py-8 text-center space-y-5">
+                <div className="w-16 h-16 rounded-full bg-tertiary-container text-on-tertiary-container flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-xl font-bold text-on-surface">Admission Successful</h2>
+                  <p className="text-sm text-on-surface-variant">
+                    <strong className="text-on-surface">
+                      {getValues('firstName')} {getValues('lastName')}
+                    </strong>{' '}
+                    has been admitted into the system.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                  {createdStudentId && (
+                    <M3Button
+                      variant="filled"
+                      onClick={() => window.open(`/students/${createdStudentId}/print`, '_blank')}
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Print Admission Form</span>
+                    </M3Button>
+                  )}
+                  <M3Button variant="tonal" onClick={() => navigate('/students')}>
+                    Go to Students List
+                  </M3Button>
+                  <M3Button
+                    variant="outlined"
+                    onClick={() => {
+                      reset();
+                      setSelectedClassId('');
+                      setConcessionType('NONE');
+                      setConcessionValue(0);
+                      setConcessionReason('');
+                      setCreatedStudentId(null);
+                      setWizardStep(1);
+                    }}
+                  >
+                    New Admission
+                  </M3Button>
+                </div>
+              </div>
+            )}
+          </M3Card>
+        </div>
+
+        {/* Sticky Right Summary Card */}
+        <div className="lg:col-span-4 lg:sticky lg:top-4">
+          <M3Card variant="elevated" className="p-5 space-y-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+              Admission Summary
+            </h3>
+
+            <div className="space-y-3.5">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
+                  <User className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase text-on-surface-variant">Student</div>
+                  <div className="text-sm font-bold text-on-surface truncate">
+                    {watchedFirstName || watchedLastName
+                      ? `${watchedFirstName ?? ''} ${watchedLastName ?? ''}`.trim()
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-tertiary-container text-on-tertiary-container flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase text-on-surface-variant">Course</div>
+                  <div className="text-sm font-bold text-on-surface truncate">
+                    {selectedClass ? templateLabel(selectedClass) : 'Not Selected'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
+                  <Tag className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase text-on-surface-variant">
+                    Concession
+                  </div>
+                  <div className="text-sm font-bold text-on-surface truncate">
+                    {concessionType === 'NONE'
+                      ? 'None'
+                      : concessionType === 'PERCENTAGE'
+                      ? `${concessionValue || 0}% Off`
+                      : `${formatCurrency(concessionValue || 0)} Flat`}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/50 text-xs text-on-surface-variant space-y-1">
+              <div className="flex items-center gap-1.5 font-bold text-primary">
+                <Info className="w-3.5 h-3.5" />
+                <span>Note</span>
+              </div>
+              <p className="leading-relaxed">
+                Student record and fee ledger entries are created automatically once finalized.
+              </p>
+            </div>
+          </M3Card>
+        </div>
+      </div>
+    </div>
+  );
 }
